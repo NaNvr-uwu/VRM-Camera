@@ -129,17 +129,23 @@ const mixer = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false,
   fragmentShader: `varying vec2 u; uniform sampler2D film, layer; uniform vec2 px, mid; uniform float soft, shadow, head;
     void main(){
       vec3 v = texture2D(film, vec2(u.x, 1. - u.y)).rgb;
-      vec4 a = texture2D(layer, u) * 4.;
-      vec2 s = px * soft;
-      a += (texture2D(layer, u + vec2(s.x, 0.)) + texture2D(layer, u - vec2(s.x, 0.)) + texture2D(layer, u + vec2(0., s.y)) + texture2D(layer, u - vec2(0., s.y))) * 2.;
-      a += texture2D(layer, u + s) + texture2D(layer, u - s) + texture2D(layer, u + vec2(s.x, -s.y)) + texture2D(layer, u + vec2(-s.x, s.y));
-      a /= 16.;
+      vec4 a = texture2D(layer, u);
+      // Softening only matters at the outline, and the shadow only under the head: skip both elsewhere.
+      float near = textureLod(layer, u, 3.).a;
+      if (soft > 0. && near > .001 && near < .999) {
+        vec2 s = px * soft; a *= 4.;
+        a += (textureLod(layer, u + vec2(s.x, 0.), 0.) + textureLod(layer, u - vec2(s.x, 0.), 0.) + textureLod(layer, u + vec2(0., s.y), 0.) + textureLod(layer, u - vec2(0., s.y), 0.)) * 2.;
+        a += textureLod(layer, u + s, 0.) + textureLod(layer, u - s, 0.) + textureLod(layer, u + vec2(s.x, -s.y), 0.) + textureLod(layer, u + vec2(-s.x, s.y), 0.);
+        a /= 16.;
+      }
       if (shadow > 0. && a.a < .999) {
-        float d = 0.; vec2 r = px * head * .07;
-        for (int i = 0; i < 12; i++) { float t = float(i) * .5236; d += textureLod(layer, u + vec2(0., px.y * head * .10) + vec2(cos(t), sin(t)) * r * (mod(float(i), 2.) < .5 ? 1. : .5), 4.).a; }
-        // Only below the head and near the neck, so the wall behind gets no outline.
         vec2 q = (u - mid) / px / max(head, 1.);
-        v *= 1. - shadow * smoothstep(0., 1., d / 12.) * smoothstep(.12, .3, -q.y) * (1. - smoothstep(.22, .42, abs(q.x)));
+        float m = smoothstep(.12, .3, -q.y) * (1. - smoothstep(.22, .42, abs(q.x)));
+        if (m > .001 && q.y > -1.) {
+          float d = 0.; vec2 r = px * head * .07;
+          for (int i = 0; i < 12; i++) { float t = float(i) * .5236; d += textureLod(layer, u + vec2(0., px.y * head * .10) + vec2(cos(t), sin(t)) * r * (mod(float(i), 2.) < .5 ? 1. : .5), 4.).a; }
+          v *= 1. - shadow * m * smoothstep(0., 1., d / 12.);
+        }
       }
       gl_FragColor = vec4(v * (1. - a.a) + a.rgb, 1.);
     }` });
@@ -162,7 +168,7 @@ function lit(m) {
 }
 // Room light measured by the tracker, eased so it never flickers.
 const room = { c: null, side: 0 };
-function learnLight(l, f = .12) {
+function learnLight(l, f = .3) {
   if (!l) return;
   if (!room.c) { room.c = [...l.c]; room.side = l.side; return; }
   for (let i = 0; i < 3; i++) room.c[i] += (l.c[i] - room.c[i]) * f;
@@ -273,9 +279,11 @@ function stop() {
   if (fileUrl) { URL.revokeObjectURL(fileUrl); fileUrl = ''; }
   clearFrames(); poses = []; $('stop').hidden = true;
 }
+// Live uses lighter edge smoothing than finished videos.
+function edges(n) { if (layer.samples !== n) { layer.dispose(); layer.samples = n; } }
 async function start(kind, file) {
   if (job) { hqSay('Cancel the video first.'); return; }
-  stop(); 
+  stop(); edges(2); 
   const id = run;
   source = kind; shown = []; tracked = []; gaps = []; draws = []; hold = 200; room.c = null;
   mirrored = kind === 'Front camera'; $('stage').className = mirrored ? 'mir' : '';
@@ -336,7 +344,7 @@ function capture(id, w) {
     if (track) busy = true;
     const k = Math.min(1, 480 / Math.max(W, H));
     const small = track && createImageBitmap(vid, { resizeWidth: Math.round(W * k), resizeHeight: Math.round(H * k), resizeQuality: 'low' })
-      .then(b => { if (id === run) w.postMessage({ type: 'frame', id, sent: t, bitmap: b, wantLight: ++shots % 3 === 0 }, [b]); else b.close(); }).catch(() => { busy = false; });
+      .then(b => { if (id === run) w.postMessage({ type: 'frame', id, sent: t, bitmap: b, wantLight: shots++ % 12 === 0 }, [b]); else b.close(); }).catch(() => { busy = false; });
     try { const bmp = await createImageBitmap(vid); if (id === run) { frames.push({ t, bmp }); frames.sort((a, b) => a.t - b.t); } else bmp.close(); } catch {}
     await small;
   };
@@ -577,7 +585,7 @@ async function clipPose(tr, t, seen) {
   if (list[i]) await tr.reach(list[i].t + .05);
   const at = j => { if (!list[j]) return null; if (!seen.has(j)) { seen.set(j, steady(list, j)); seen.delete(j - 4); } return seen.get(j); };
   const a = at(i - 1), b = at(i);
-  if (a?.t <= t) learnLight(list[i - 1].light);
+  if (a?.t <= t) learnLight(list[i - 1].light, .12);
   if (a && b) return b.t - a.t < 1 ? poseAt(t, [a, b]) : t - a.t < .3 ? a : b.t - t < .3 ? b : null;
   const e = a || b;
   return e && Math.abs(e.t - t) < .5 ? e : null;
@@ -625,6 +633,7 @@ async function makeVideo() {
   if (job) return;
   if (!avatar) { hqSay('Load the head file first.'); return; }
   stop(); say(''); $('stage').className = '';
+  edges(4);
   const me = job = { off: false }; let lock = null, stage = '', tr = null, working = null;
   $('work').hidden = $('cancel').hidden = false; $('clipL').hidden = $('again').hidden = $('done').hidden = true; $('bar').value = 0;
   try { lock = await navigator.wakeLock?.request('screen'); } catch {}
@@ -695,7 +704,7 @@ $('copy').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 3. Ready for offline use.'; navigator.storage?.persist?.(); })
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 4. Ready for offline use.'; navigator.storage?.persist?.(); })
     .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
 }
 </script>
