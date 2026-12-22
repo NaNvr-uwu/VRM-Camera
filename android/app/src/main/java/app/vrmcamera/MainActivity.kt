@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var record: Button
     private lateinit var watch: Button
     private var starting = false
+    private var current: Recorder? = null
     private var lastVideo: Uri? = null
     private var lastNote = ""
     private val rows = ArrayList<Pair<Slider, () -> Unit>>()
@@ -77,10 +78,11 @@ class MainActivity : ComponentActivity() {
         loadSaved()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.start(prefs.getBoolean("front", true)) else ask.launch(Manifest.permission.CAMERA)
         tick()
-        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(!intent.getBooleanExtra("mute", false)); main.postDelayed({ stage.stopRecording() }, n * 1000L) }, 8000) } // for the automatic test
+        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(!intent.getBooleanExtra("mute", false)); main.postDelayed({ stop() }, n * 1000L) }, 8000) }
+        Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
-    override fun onPause() { stage.stopRecording(); stage.onPause(); super.onPause() }
+    override fun onPause() { if (stage.recorder != null) stop(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -105,7 +107,7 @@ class MainActivity : ComponentActivity() {
     private fun screen(): View {
         message = label("", 16f).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(10)); setBackgroundColor(Color.argb(190, 11, 8, 7)); visibility = View.GONE }
         metrics = label("", 13f).apply { setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.argb(150, 11, 8, 7)) }
-        record = Button(this).apply { isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); minWidth = dp(150); setOnClickListener { if (stage.recorder != null) stage.stopRecording() else if (!starting) wantRecording() } }
+        record = Button(this).apply { isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); minWidth = dp(150); setOnClickListener { if (stage.recorder != null) stop() else if (!starting && current == null) wantRecording() } }
         look(false)
         val top = FrameLayout(this).apply {
             addView(stage, FrameLayout.LayoutParams(-1, -1))
@@ -162,7 +164,7 @@ class MainActivity : ComponentActivity() {
             s.shown == 0 -> "Starting the camera…"
             !s.face -> "No face found"
             else -> "" })
-        if (demo) android.util.Log.i("AVATAR", "${s.shown} shown ${s.tracked} tracked ${s.draw} draw ${camera.note()} recorded ${stage.recorder?.pictures} waited ${stage.recorder?.waited}")
+        if (demo) android.util.Log.i("AVATAR", "${s.shown} shown ${s.tracked} tracked ${s.draw} draw ${camera.note()} video ${current?.note()} last $lastNote")
         main.postDelayed(::tick, 400)
     }
 
@@ -170,6 +172,11 @@ class MainActivity : ComponentActivity() {
     private fun look(on: Boolean) {
         record.text = if (on) "Stop" else "Record"
         record.background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(if (on) Color.rgb(200, 24, 24) else Color.rgb(217, 58, 11)); setStroke(dp(2), Color.WHITE) }
+    }
+    private fun stop() {
+        val r = current ?: return
+        stage.stopRecording(); record.isEnabled = false; record.text = "Saving…"; say("Saving…", 12_000)
+        main.postDelayed({ if (current === r) ended(r, null, "saving took too long") }, 12_000) // never leave the button stuck
     }
     private fun wantRecording() {
         if (coaching) return
@@ -181,9 +188,9 @@ class MainActivity : ComponentActivity() {
         starting = true
         files.execute {
             try {
-                val r = Recorder(applicationContext, s.w, s.h, sound) { uri, problem -> runOnUiThread { ended(uri, problem) } }
-                runOnUiThread { starting = false; stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
-            } catch (e: Throwable) { runOnUiThread { starting = false; say("Could not start recording: ${e.message}", 5000) } }
+                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false)) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
+                runOnUiThread { starting = false; current = r; stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
+            } catch (e: Throwable) { runOnUiThread { starting = false; lastNote = "could not start, $e"; say("Could not start recording: ${e.message}", 5000) } }
         }
     }
     private fun describe(u: Uri): String = try {
@@ -192,11 +199,15 @@ class MainActivity : ComponentActivity() {
         val sound = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null; m.release()
         String.format(Locale.US, "%.1f s, %.1f pictures/s, %s", ms / 1000, n / (ms / 1000), if (sound) "with sound" else "no sound")
     } catch (e: Exception) { "saved" }
-    private fun ended(uri: Uri?, problem: String?) {
-        stage.stopRecording(); look(false); panel.visibility = View.VISIBLE
+    private fun ended(r: Recorder, uri: Uri?, problem: String?) {
+        stage.stopRecording(); current = null; record.isEnabled = true; look(false);
+        // If this phone's own encoder stays silent, use Android's built-in one from now on.
+        if (r.silent) prefs.edit().putBoolean("soft", true).apply()
+        panel.visibility = View.VISIBLE
         lastNote = if (uri == null) "failed, $problem" else describe(uri) + (problem?.let { ", $it" } ?: "")
+        lastNote += " [" + r.note() + "]"
         if (uri != null) { lastVideo = uri; watch.visibility = View.VISIBLE }
-        say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: "."}" else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
+        say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }
 
     // ---------- head file ----------
@@ -260,7 +271,7 @@ class MainActivity : ComponentActivity() {
         val heat = if (Build.VERSION.SDK_INT >= 29) listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown").getOrElse(p.currentThermalStatus) { "?" } else "unknown"
         val t = listOf("Native app ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${if (camera.front) "front" else "back"} camera ${s.w} × ${s.h}",
             "Pictures/s: ${s.shown}, head updates/s: ${s.tracked}, delay ms: ${s.delay}, tracking ms: ${s.tracking}, draw ms: ${String.format(Locale.US, "%.1f", s.draw)}, power saving ${if (p.isPowerSaveMode) "ON" else "off"}, heat $heat",
-            "Last video: " + (lastNote.ifEmpty { "none" }),
+            "Last video: " + (current?.let { "still running [" + it.note() + "]" } ?: lastNote.ifEmpty { "none" }),
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },
             "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)

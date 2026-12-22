@@ -29,8 +29,17 @@ import kotlin.concurrent.thread
  * Writes one video with sound to the gallery. Pictures arrive on the drawing thread with the time the camera took them,
  * and sound carries the time the microphone heard it, on the same clock. So both stay together however long the drawing took.
  */
-class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, private val done: (Uri?, String?) -> Unit) {
-    private val video: MediaCodec = MediaCodec.createEncoderByType("video/avc")
+class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val done: (Recorder, Uri?, String?) -> Unit) {
+    private val video: MediaCodec = if (soft) try { MediaCodec.createByCodecName("c2.android.avc.encoder") } catch (_: Exception) { MediaCodec.createEncoderByType("video/avc") } else MediaCodec.createEncoderByType("video/avc")
+    private val encoder = video.name
+    @Volatile private var stopAt = 0L
+    @Volatile private var closed = false
+    private val came = intArrayOf(0, 0) // pieces from the picture and sound encoders
+    private val ends = arrayOf("open", "open")
+    /** True when pictures were drawn but the encoder never returned any. */
+    val silent get() = pictures > 5 && came[0] == 0
+    /** What happened, for finding faults. */
+    fun note() = "$encoder, drawn $pictures, encoded ${came[0]} (${ends[0]}), sound ${came[1]} (${ends[1]}), file ${if (writing) "open" else "not started"}${problem?.let { ", $it" } ?: ""}"
     private var audio: MediaCodec? = null
     private var mic: AudioRecord? = null
     private val uri: Uri
@@ -39,10 +48,11 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     private var surface: Surface? = null
     private var egl: EGLSurface? = null
     private val lock = Any()
+    @Volatile private var writing = false
     @Volatile private var stopping = false
     @Volatile private var first = -1L // time of the first picture, in microseconds
     @Volatile private var last = -1L
-    private var problem: String? = null
+    @Volatile private var problem: String? = null
     @Volatile var pictures = 0; private set
     @Volatile var waited = 0L; private set
     private var awake = 0L
@@ -51,7 +61,6 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     private class Sample(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
     private val tracks = intArrayOf(-1, -1)
     private val early = ArrayList<Sample>()
-    private var writing = false
     private val written = longArrayOf(-1, -1)
 
     init {
@@ -74,7 +83,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
         val listening = if (sound) try { openMic(); true } catch (e: Throwable) { problem = "without sound: ${e.message}"; audio?.release(); audio = null; mic?.release(); mic = null; false } else false
         val a = if (listening) thread(name = "sound") { guard { listen() } } else null
         val v = thread(name = "video") { guard { drain(video, 0, true) } }
-        thread(name = "finish") { v.join(); stopping = true; a?.join(); close() }
+        thread(name = "finish") { v.join(); finish(); a?.join(4000); close() }
     }
 
     @SuppressLint("MissingPermission")
@@ -125,7 +134,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     fun forget() { egl?.let { EGL14.eglDestroySurface(EGL14.eglGetCurrentDisplay(), it) }; egl = null }
 
     /** Ends the video. May be called from any thread, more than once. */
-    fun finish(): Unit = synchronized(lock) { if (!stopping) { stopping = true; try { video.signalEndOfInputStream() } catch (e: Throwable) { problem = problem ?: e.message } } }
+    fun finish(): Unit = synchronized(lock) { if (!stopping) { stopAt = SystemClock.elapsedRealtime(); stopping = true; try { video.signalEndOfInputStream() } catch (e: Throwable) { problem = problem ?: e.message } } }
 
     private fun guard(run: () -> Unit) = try { run() } catch (e: Throwable) { problem = problem ?: (e.message ?: e.toString()); finish() }
 
@@ -140,7 +149,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
                 val us = if (mic.getTimestamp(at, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) (at.nanoTime + (frames - at.framePosition) * 1_000_000_000L / RATE) / 1000
                     else SystemClock.elapsedRealtimeNanos() / 1000 - n / 2 * 1_000_000L / RATE
                 frames += n / 2
-                ended = stopping && (last < 0 || us > last)
+                ended = stopping && (last < 0 || us > last || SystemClock.elapsedRealtime() - stopAt > 1500)
                 val t = maxOf(us, prev + 1); prev = t
                 codec.queueInputBuffer(i, 0, n, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
             }
@@ -150,22 +159,32 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 
     /** Moves finished pieces into the file. With `all`, keeps going until the encoder says it is finished. */
     private fun drain(codec: MediaCodec, kind: Int, all: Boolean) {
-        val info = MediaCodec.BufferInfo()
+        val info = MediaCodec.BufferInfo(); var heard = SystemClock.elapsedRealtime()
         while (true) {
             val i = codec.dequeueOutputBuffer(info, if (all) 20_000 else 0)
-            if (i == MediaCodec.INFO_TRY_AGAIN_LATER) { if (all) continue else return }
+            if (i == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                if (!all) return
+                // Some phones never announce the end. Everything they gave us is already in the file, so stop waiting.
+                if (stopping && SystemClock.elapsedRealtime() - maxOf(heard, stopAt) > 2000) { ends[kind] = "no end signal"; return }
+                continue
+            }
+            heard = SystemClock.elapsedRealtime()
             if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { ready(kind, codec.outputFormat); continue }
             if (i < 0) continue
+                        val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) put(kind, codec.getOutputBuffer(i)!!, info)
             codec.releaseOutputBuffer(i, false)
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+            if (end && !testNoEnd) { ends[kind] = "ended"; return }
         }
     }
     private fun ready(kind: Int, f: MediaFormat) = synchronized(early) {
+        if (closed || writing) return@synchronized
         tracks[kind] = muxer.addTrack(f)
         if (tracks[0] >= 0 && (audio == null || tracks[1] >= 0)) { muxer.start(); writing = true; early.forEach { write(it.track, it.data, it.info) }; early.clear() }
     }
     private fun put(kind: Int, b: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(early) {
+        if (closed) return@synchronized
+        came[kind]++
         if (writing) write(kind, b, info) else {
             b.position(info.offset); b.limit(info.offset + info.size)
             early += Sample(kind, ByteBuffer.allocateDirect(info.size).put(b).apply { flip() }, MediaCodec.BufferInfo().apply { set(0, info.size, info.presentationTimeUs, info.flags) })
@@ -179,13 +198,18 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     }
 
     private fun close() {
+        synchronized(early) {
+            // Without any sound the file was never opened: save the pictures alone rather than nothing.
+            if (!writing && tracks[0] >= 0) try { muxer.start(); writing = true; early.forEach { if (it.track == 0) write(0, it.data, it.info) }; problem = problem ?: "the microphone gave no sound" } catch (e: Throwable) { problem = problem ?: e.message }
+            closed = true
+        }
         var ok = writing && written[0] > 0
-        if (!ok && problem == null) problem = "it was too short"
+        if (!ok && problem == null) problem = if (silent) "the video encoder returned nothing" else "it was too short"
         try { if (writing) muxer.stop() } catch (e: Throwable) { ok = false; problem = problem ?: e.message }
         for (c in arrayOf<() -> Unit>({ muxer.release() }, { file.close() }, { mic?.stop() }, { mic?.release() }, { audio?.stop() }, { audio?.release() }, { video.stop() }, { video.release() }, { surface?.release() })) try { c() } catch (_: Throwable) {}
         val r = context.contentResolver
         if (ok) r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) else r.delete(uri, null, null)
-        done(if (ok) uri else null, problem)
+        done(this, if (ok) uri else null, problem)
     }
-    private companion object { const val RATE = 48_000 }
+    companion object { private const val RATE = 48_000; @Volatile var testNoEnd = false }
 }
