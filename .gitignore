@@ -2,3 +2,7 @@
 *.vrm
 *.fbx
 *.mp4
+
+native-test/app/src/main/assets/
+native-test/**/build/
+native-test/.gradle/

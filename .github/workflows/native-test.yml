@@ -1,0 +1,26 @@
+name: Build native speed test
+on:
+  push:
+    branches: [main]
+    paths: ['native-test/**', '.github/workflows/native-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - run: gradle :app:assembleRelease --no-daemon --stacktrace
+        working-directory: native-test
+      - name: Offer the APK as a download
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cp native-test/app/build/outputs/apk/release/app-release.apk head-speed-test.apk
+          gh release view native-test >/dev/null 2>&1 || gh release create native-test --prerelease --title "Native speed test" --notes "Small Android app that measures face tracking speed. It has no internet access."
+          gh release upload native-test head-speed-test.apk --clobber
