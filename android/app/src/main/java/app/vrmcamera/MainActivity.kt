@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var watch: Button
     private var starting = false
     private var current: Recorder? = null
+    private var before = intArrayOf(0, 0, 0)
     private var lastVideo: Uri? = null
     private var lastNote = ""
     private val rows = ArrayList<Pair<Slider, () -> Unit>>()
@@ -189,7 +190,7 @@ class MainActivity : ComponentActivity() {
         files.execute {
             try {
                 val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false)) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
-                runOnUiThread { starting = false; current = r; stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
+                runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
             } catch (e: Throwable) { runOnUiThread { starting = false; lastNote = "could not start, $e"; say("Could not start recording: ${e.message}", 5000) } }
         }
     }
@@ -205,7 +206,7 @@ class MainActivity : ComponentActivity() {
         if (r.silent) prefs.edit().putBoolean("soft", true).apply()
         panel.visibility = View.VISIBLE
         lastNote = if (uri == null) "failed, $problem" else describe(uri) + (problem?.let { ", $it" } ?: "")
-        lastNote += " [" + r.note() + "]"
+        lastNote += " [" + r.note() + ", camera gave ${camera.came - before[0]}, tracker missed ${camera.skipped - before[1]}, screen missed ${stage.dropped - before[2]}]"
         if (uri != null) { lastVideo = uri; watch.visibility = View.VISIBLE }
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }

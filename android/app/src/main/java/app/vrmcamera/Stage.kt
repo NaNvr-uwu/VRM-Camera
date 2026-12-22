@@ -27,6 +27,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     private val waiting = ArrayDeque<Frame>()
     private val lags = ArrayDeque<Float>()
     private var hold = 0f
+    @Volatile var dropped = 0; private set
     @Volatile var avatar: Avatar? = null; private set
     @Volatile var avatarOn = true
     private var fresh = true
@@ -75,7 +76,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         val flow = Settings["flow"] / 100
         val want = if (flow < .02f || lags.size < 8) 0f else lags.sorted()[((lags.size - 1) * (.4f + .57f * flow)).toInt()] + 4 * flow
         hold = if (want == 0f) 0f else if (hold == 0f) want else hold + (want - hold) * .05f
-        while (waiting.size > 5) giveBack(waiting.removeFirst().picture)
+        while (waiting.size > if (recorder != null) 8 else 5) { giveBack(waiting.removeFirst().picture); dropped++ }
     }
     fun forgetFrames() = synchronized(waiting) { while (waiting.isNotEmpty()) giveBack(waiting.removeFirst().picture); lags.clear(); hold = 0f }
 
@@ -110,7 +111,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             giveBack(f.picture)
             drawHead(f, dt)
             last = f
-            recorder?.let { r -> r.picture(f.taken) { blend(f, 0, 0, r.w, r.h, false) } }
+            recorder?.let { r -> r.picture(f.taken) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); blend(f, 0, 0, r.w, r.h, false) } // 0 is the video's own surface here }
             val now = SystemClock.elapsedRealtimeNanos()
             synchronized(waiting) {
                 shown += now; while (shown.first() < now - 2_000_000_000L) shown.removeFirst()

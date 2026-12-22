@@ -104,10 +104,10 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         val now = SystemClock.elapsedRealtimeNanos(); came++
         val frame = image.use {
             // Three pictures may wait for the tracker; beyond that it is better to skip one than to fall behind.
-            if (closed || queued.get() >= 2) { skipped++; return }
+            if (closed || queued.get() >= 3) { skipped++; return }
             var b = spare.poll()
             while (b != null && (b.width != it.width || b.height != it.height)) { b.recycle(); made--; b = spare.poll() }
-            if (b == null) { if (made >= 12) return; b = Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888); made++ }
+            if (b == null) { if (made >= 16) { skipped++; return }; b = Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888); made++ }
             val plane = it.planes[0]; val row = it.width * 4
             if (plane.rowStride == row) { plane.buffer.rewind(); b!!.copyPixelsFromBuffer(plane.buffer) }
             else {
