@@ -1,0 +1,378 @@
+package app.vrmcamera
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+// Everything here is plain Kotlin without Android, so it can be tested on a computer.
+
+/** Small JSON reader: objects become Map, arrays List, numbers Double. */
+class Json(private val s: String) {
+    private var i = 0
+    fun read(): Any? {
+        skip()
+        return when (val c = s[i]) {
+            '{' -> { i++; val m = LinkedHashMap<String, Any?>(); skip()
+                if (s[i] == '}') { i++; return m }
+                while (true) { skip(); val k = text(); skip(); i++; m[k] = read(); skip(); if (s[i++] == '}') return m }
+                @Suppress("UNREACHABLE_CODE") m }
+            '[' -> { i++; val l = ArrayList<Any?>(); skip()
+                if (s[i] == ']') { i++; return l }
+                while (true) { l += read(); skip(); if (s[i++] == ']') return l }
+                @Suppress("UNREACHABLE_CODE") l }
+            '"' -> text()
+            't' -> { i += 4; true }
+            'f' -> { i += 5; false }
+            'n' -> { i += 4; null }
+            else -> { val a = i; while (i < s.length && s[i] in "+-.eE0123456789") i++
+                require(i > a) { "unexpected '$c' in the file" }; s.substring(a, i).toDouble() }
+        }
+    }
+    private fun skip() { while (s[i].isWhitespace()) i++ }
+    private fun text(): String {
+        val b = StringBuilder(); i++
+        while (s[i] != '"') {
+            if (s[i] == '\\') { i++
+                when (val e = s[i]) { 'n' -> b.append('\n'); 't' -> b.append('\t'); 'r' -> b.append('\r'); 'b' -> b.append('\b'); 'f' -> b.append('\u000c')
+                    'u' -> { b.append(s.substring(i + 1, i + 5).toInt(16).toChar()); i += 4 }
+                    else -> b.append(e) }
+            } else b.append(s[i])
+            i++
+        }
+        i++; return b.toString()
+    }
+}
+
+/** 4x4 matrices, column by column, as OpenGL wants them. */
+object M4 {
+    fun id() = FloatArray(16).also { it[0] = 1f; it[5] = 1f; it[10] = 1f; it[15] = 1f }
+    fun mul(a: FloatArray, b: FloatArray, r: FloatArray = FloatArray(16)): FloatArray {
+        for (c in 0..3) for (w in 0..3) r[c * 4 + w] = a[w] * b[c * 4] + a[4 + w] * b[c * 4 + 1] + a[8 + w] * b[c * 4 + 2] + a[12 + w] * b[c * 4 + 3]
+        return r
+    }
+    fun rotX(a: Float) = id().also { val c = cos(a); val s = sin(a); it[5] = c; it[6] = s; it[9] = -s; it[10] = c }
+    fun rotY(a: Float) = id().also { val c = cos(a); val s = sin(a); it[0] = c; it[2] = -s; it[8] = s; it[10] = c }
+    fun rotZ(a: Float) = id().also { val c = cos(a); val s = sin(a); it[0] = c; it[1] = s; it[4] = -s; it[5] = c }
+    fun quat(x: Float, y: Float, z: Float, w: Float) = id().also {
+        it[0] = 1 - 2 * (y * y + z * z); it[1] = 2 * (x * y + z * w); it[2] = 2 * (x * z - y * w)
+        it[4] = 2 * (x * y - z * w); it[5] = 1 - 2 * (x * x + z * z); it[6] = 2 * (y * z + x * w)
+        it[8] = 2 * (x * z + y * w); it[9] = 2 * (y * z - x * w); it[10] = 1 - 2 * (x * x + y * y)
+    }
+    fun move(m: FloatArray, x: Float, y: Float, z: Float) = m.also { it[12] = x; it[13] = y; it[14] = z }
+    fun scale(m: FloatArray, k: Float) = m.also { for (i in 0..10) it[i] *= k }
+    fun point(m: FloatArray, x: Float, y: Float, z: Float) = FloatArray(4) { m[it] * x + m[4 + it] * y + m[8 + it] * z + m[12 + it] }
+    fun perspective(fov: Double, aspect: Float, near: Float, far: Float) = FloatArray(16).also {
+        val f = (1 / tan(fov * PI / 360)).toFloat()
+        it[0] = f / aspect; it[5] = f; it[10] = (far + near) / (near - far); it[11] = -1f; it[14] = 2 * far * near / (near - far)
+    }
+    /** MediaPipe's matrix, whichever way round this version hands it over. */
+    fun columns(m: FloatArray): FloatArray = if (abs(m[3]) + abs(m[7]) + abs(m[11]) < 1e-3f) m else FloatArray(16) { m[(it % 4) * 4 + it / 4] }
+}
+
+class Slider(val key: String, val name: String, val from: Float, val to: Float, val normal: Float, val step: Float = 1f)
+
+object Settings {
+    val groups = listOf(
+        "Fit and expression" to listOf(
+            Slider("size", "Size", 60f, 160f, 92f), Slider("up", "Up / down", -10f, 10f, -.5f, .5f), Slider("fwd", "Forward / back", -10f, 10f, 0f, .5f),
+            Slider("tip", "Nod angle", -30f, 30f, 0f), Slider("brows", "Brows", 0f, 250f, 100f), Slider("eyes", "Eyes", 0f, 250f, 100f),
+            Slider("mouth", "Mouth", 0f, 250f, 100f), Slider("ears", "Ear bounce", 0f, 300f, 170f)),
+        "Light and blending" to listOf(
+            Slider("match", "Match room", 0f, 100f, 90f), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
+            Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
+            Slider("shadow", "Shadow on you", 0f, 100f, 45f), Slider("soft", "Soft edges", 0f, 100f, 50f)),
+        "Live movement" to listOf(Slider("flow", "Quick to smooth", 0f, 100f, 40f)))
+    private val now = ConcurrentHashMap<String, Float>()
+    init { for ((_, g) in groups) for (s in g) now[s.key] = s.normal }
+    operator fun get(k: String) = now.getValue(k)
+    operator fun set(k: String, v: Float) { now[k] = v }
+}
+
+/** Turns the tracker's scores into the avatar's expressions. Same rules as the web app. */
+object Face {
+    private val range = mapOf("eyeBlink" to (.12f to .62f), "eyeSquint" to (.45f to 1.1f), "eyeWide" to (.02f to .35f), "mouthFrown" to (.02f to .32f), "browDown" to (.05f to .7f),
+        "browInnerUp" to (.05f to .75f), "browOuterUp" to (.08f to .75f), "jawOpen" to (.03f to .7f), "mouthPucker" to (.25f to .95f), "mouthFunnel" to (.03f to .4f),
+        "mouthSmile" to (.05f to .8f), "mouthUpperUp" to (.05f to .75f), "mouthLowerDown" to (.05f to .8f), "mouthClose" to (.02f to .5f))
+    @Volatile var calm: Map<String, Float>? = null
+    @Volatile var most: Map<String, Float> = emptyMap()
+
+    fun shape(raw: Map<String, Float>): HashMap<String, Float> {
+        val v = HashMap<String, Float>(raw.size * 2); val calm = calm; val most = most
+        for ((k, x) in raw) {
+            var (lo, hi) = range[k.removeSuffix("Left").removeSuffix("Right")] ?: (.05f to .9f)
+            if (calm != null) {
+                val c = calm[k] ?: 0f
+                most[k]?.let { hi = max(c + .12f, it * .92f) }
+                lo = max(.01f, min(c + .03f, hi - .08f))
+            }
+            v[k] = ((x - lo) / (hi - lo)).coerceIn(0f, 1f)
+        }
+        fun g(k: String) = v[k] ?: 0f
+        for (k in arrayOf("eyeWide", "mouthFrown")) { val m = max(g(k + "Left"), g(k + "Right")); v[k + "Left"] = m; v[k + "Right"] = m }
+        for (s in arrayOf("Left", "Right")) {
+            v["noseSneer$s"] = max(g("noseSneer$s"), g("mouthUpperUp$s") * g("browDown$s"))
+            v["eyeSquint$s"] = g("eyeSquint$s") * (1 - g("eyeBlink$s"))
+            v["eyeWide$s"] = g("eyeWide$s") * (1 - g("eyeBlink$s"))
+            v["mouthFrown$s"] = g("mouthFrown$s") * (1 - g("mouthSmile$s"))
+        }
+        for (k in v.keys.toList()) if (!k.startsWith("eyeLook") && !k.startsWith("eyeBlink"))
+            v[k] = (g(k) * Settings[if (k.startsWith("brow")) "brows" else if (k.startsWith("eye")) "eyes" else "mouth"] / 100).coerceIn(0f, 1f)
+        v["mouthClose"] = min(g("mouthClose"), g("jawOpen"))
+        return v
+    }
+}
+
+/** Colour of the room and the side the light comes from, eased so it never flickers. */
+class Light(val c: FloatArray, val side: Float)
+class Look {
+    private var c: FloatArray? = null
+    private var side = 0f
+    val tint = FloatArray(3); val sun = FloatArray(3)
+    var soft = 0f; var shadow = 0f; var colour = 1f; var shade = 0f
+    fun forget() { c = null }
+    fun learn(l: Light?, f: Float) {
+        if (l == null) return
+        val o = c; if (o == null) { c = l.c.clone(); side = l.side; return }
+        for (i in 0..2) o[i] += (l.c[i] - o[i]) * f
+        side += (l.side - side) * f
+    }
+    fun update(longSide: Int) {
+        val m = Settings["match"] / 100; val k = Settings["warm"] / 100 * .22f
+        val o = c
+        for (i in 0..2) tint[i] = 1f
+        if (o != null) {
+            val l = max(.02f, o[0] * .3f + o[1] * .59f + o[2] * .11f); val b = (l / .46f).pow(.6f).coerceIn(.4f, 1.1f)
+            for (i in 0..2) tint[i] = 1 + (b * sqrt(max(.02f, o[i]) / l).coerceIn(.8f, 1.2f) - 1) * m
+        }
+        val bright = Settings["bright"] / 100
+        for (i in 0..2) tint[i] *= bright
+        tint[0] *= 1 + k; tint[2] *= 1 - k
+        colour = Settings["colour"] / 100; shade = Settings["shade"] / 100
+        sun[0] = ((if (o == null) 0f else side) * m * 1.2f + Settings["side"] / 100 * 1.6f).coerceIn(-1.8f, 1.8f); sun[1] = .7f; sun[2] = .6f
+        val n = sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]); for (i in 0..2) sun[i] /= n
+        soft = Settings["soft"] / 100 * 3 * longSide / 1920; shadow = Settings["shadow"] / 100 * .8f
+    }
+}
+
+/** A head read from a GLB file with ARKit face shapes. Moves its points on the processor, which is quick for this size. */
+class Avatar(file: ByteArray) {
+    class Node(val name: String, val t: FloatArray, val r: FloatArray?, val s: FloatArray?) {
+        var parent = -1; var bendX = 0f; var bendZ = 0f
+        val world = FloatArray(16)
+    }
+    private class Morph(val at: IntArray, val d: FloatArray)
+    class Part(val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray) {
+        internal val moved = FloatArray(pos.size)
+        /** Position and normal of every point, six numbers each. */
+        val out: FloatBuffer = ByteBuffer.allocateDirect(count * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        internal val line = FloatArray(count * 6)
+    }
+    private class Spring(val node: Node, val k: Float) { var x = 0f; var z = 0f; var vx = 0f; var vz = 0f }
+
+    val parts = ArrayList<Part>()
+    val images = ArrayList<ByteArray>()
+    val shapes: Int
+    val eye = FloatArray(3)
+    private val nodes: List<Node>
+    private val order: IntArray
+    private val joints: IntArray
+    private val inverse: FloatArray
+    private val morphs = ArrayList<Map<String, Morph>>()
+    private val springs = ArrayList<Spring>()
+    private val turn = FloatArray(16)
+    private var turned = false
+
+    init {
+        val b = ByteBuffer.wrap(file).order(ByteOrder.LITTLE_ENDIAN)
+        require(file.size > 28 && b.getInt(0) == 0x46546C67) { "this is not a GLB file" }
+        val jl = b.getInt(12)
+        val g = Json(String(file, 20, jl, Charsets.UTF_8)).read().obj()
+        val bin = 20 + jl + 8
+        val views = g.list("bufferViews"); val accs = g.list("accessors")
+        fun numbers(i: Int): FloatArray {
+            val a = accs[i].obj(); val n = mapOf("SCALAR" to 1, "VEC2" to 2, "VEC3" to 3, "VEC4" to 4, "MAT4" to 16).getValue(a["type"] as String)
+            val c = a.int("count"); val r = FloatArray(c * n)
+            val v = a["bufferView"]?.let { views[(it as Double).toInt()].obj() } ?: return r
+            val ct = a.int("componentType"); val size = when (ct) { 5120, 5121 -> 1; 5122, 5123 -> 2; else -> 4 }
+            val start = bin + v.int("byteOffset") + a.int("byteOffset"); val stride = v.int("byteStride").let { if (it == 0) n * size else it }
+            val norm = a["normalized"] == true
+            for (p in 0 until c) for (k in 0 until n) {
+                val o = start + p * stride + k * size
+                r[p * n + k] = when (ct) { 5126 -> b.getFloat(o); 5125 -> b.getInt(o).toFloat(); 5123 -> (b.getShort(o).toInt() and 0xffff).toFloat().let { if (norm) it / 65535 else it }
+                    5121 -> (b.get(o).toInt() and 0xff).toFloat().let { if (norm) it / 255 else it }; 5122 -> b.getShort(o).toFloat().let { if (norm) max(it / 32767, -1f) else it }; else -> b.get(o).toFloat().let { if (norm) max(it / 127, -1f) else it } }
+            }
+            return r
+        }
+        fun Any?.floats() = (this as? List<*>)?.map { (it as Double).toFloat() }?.toFloatArray()
+        val raw = g.list("nodes").map { it.obj() }
+        nodes = raw.map { Node(it["name"] as? String ?: "", it["translation"].floats() ?: FloatArray(3), it["rotation"].floats(), it["scale"].floats()) }
+        raw.forEachIndexed { i, n -> for (c in n.list("children")) nodes[(c as Double).toInt()].parent = i }
+        val seen = ArrayList<Int>(); fun visit(i: Int) { if (i in seen) return; if (nodes[i].parent >= 0) visit(nodes[i].parent); seen += i }
+        nodes.indices.forEach(::visit); order = seen.toIntArray()
+        val skin = g.list("skins").firstOrNull()?.obj() ?: throw IllegalArgumentException("this file has no head bones")
+        joints = skin.list("joints").map { (it as Double).toInt() }.toIntArray()
+        inverse = numbers(skin.int("inverseBindMatrices"))
+        val meshes = g.list("meshes"); val mats = g.list("materials"); val texs = g.list("textures"); val imgs = g.list("images")
+        for (im in imgs) { val v = views[im.obj().int("bufferView")].obj(); val o = bin + v.int("byteOffset"); images += file.copyOfRange(o, o + v.int("byteLength")) }
+        var most = 0
+        for (n in raw) {
+            val mesh = meshes.getOrNull((n["mesh"] as? Double)?.toInt() ?: continue)?.obj() ?: continue
+            if (n["skin"] == null) continue
+            for (p0 in mesh.list("primitives")) {
+                val p = p0.obj(); val at = p["attributes"].obj(); val pos = numbers(at.int("POSITION")); val c = pos.size / 3
+                val mat = (p["material"] as? Double)?.let { mats[it.toInt()].obj() }; val pbr = mat?.get("pbrMetallicRoughness")?.obj()
+                val image = pbr?.get("baseColorTexture")?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
+                parts += Part(c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
+                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")))
+                val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
+                val shapes = HashMap<String, Morph>()
+                p.list("targets").forEachIndexed { i, t ->
+                    val d = numbers(t.obj().int("POSITION")); val hit = (0 until c).filter { abs(d[it * 3]) + abs(d[it * 3 + 1]) + abs(d[it * 3 + 2]) > 1e-6f }.toIntArray()
+                    shapes[names.getOrNull(i) as? String ?: "$i"] = Morph(hit, FloatArray(hit.size * 3) { d[hit[it / 3] * 3 + it % 3] })
+                }
+                if ("jawOpen" in shapes) most = max(most, shapes.size)
+                morphs += shapes
+            }
+        }
+        shapes = most
+        require(shapes > 0) { "this file has no face tracking shapes (ARKit names)" }
+        pose()
+        val l = nodes.find { it.name.replace(".", "") == "eyeL" }; val r = nodes.find { it.name.replace(".", "") == "eyeR" }
+        for (i in 0..2) eye[i] = if (l != null && r != null) (l.world[12 + i] + r.world[12 + i]) / 2 else floatArrayOf(0f, .128f, -.02f)[i]
+        for (n in nodes) { val s = n.name.replace(".", ""); if (Regex("^(ear1|earA1|hairroot00[123])").containsMatchIn(s)) springs += Spring(n, if (s.startsWith("ear")) 1f else .6f) }
+        move(emptyMap())
+    }
+
+    private fun Any?.obj(): Map<String, Any?> { @Suppress("UNCHECKED_CAST") return this as Map<String, Any?> }
+    private fun Map<String, Any?>.list(k: String) = (this[k] as? List<*>) ?: emptyList<Any?>()
+    private fun Map<String, Any?>.int(k: String) = (this[k] as? Double)?.toInt() ?: 0
+
+    private fun pose() {
+        for (i in order) {
+            val n = nodes[i]
+            var m = n.r?.let { M4.quat(it[0], it[1], it[2], it[3]) } ?: M4.id()
+            if (n.bendX != 0f || n.bendZ != 0f) m = M4.mul(m, M4.mul(M4.rotX(n.bendX), M4.rotZ(n.bendZ)))
+            n.s?.let { for (c in 0..2) for (w in 0..2) m[c * 4 + w] *= it[c] }
+            M4.move(m, n.t[0], n.t[1], n.t[2])
+            if (n.parent >= 0) M4.mul(nodes[n.parent].world, m, n.world) else m.copyInto(n.world)
+        }
+    }
+
+    /** Ears and hair lag behind when the head turns. `head` is the head's matrix, `dt` seconds since the last picture. */
+    fun bounce(head: FloatArray?, dt: Float) {
+        if (head == null) { turned = false; return }
+        val k = sqrt(head[0] * head[0] + head[1] * head[1] + head[2] * head[2])
+        val r = FloatArray(16) { if (it % 4 < 3 && it < 12) head[it] / k else 0f }
+        if (turned) {
+            fun d(a: Int, b: Int): Float { var s = 0f; for (i in 0..2) s += turn[a * 4 + i] * r[b * 4 + i]; return s } // previous turned back, times now
+            val wx = (d(2, 1) - d(1, 2)) / 2 / dt; val wy = (d(0, 2) - d(2, 0)) / 2 / dt; val wz = (d(1, 0) - d(0, 1)) / 2 / dt
+            val tx = (wx * .09f).coerceIn(-.5f, .5f); val tz = ((wz + wy * .5f) * .09f).coerceIn(-.5f, .5f); val g = Settings["ears"] / 100; val h = dt / 4
+            for (e in springs) {
+                repeat(4) { e.vx += ((tx - e.x) * 130 - e.vx * 11) * h; e.x += e.vx * h; e.vz += ((tz - e.z) * 130 - e.vz * 11) * h; e.z += e.vz * h }
+                e.node.bendX = e.x.coerceIn(-.6f, .6f) * g * e.k; e.node.bendZ = e.z.coerceIn(-.6f, .6f) * g * e.k
+            }
+        }
+        r.copyInto(turn); turned = true
+    }
+
+    /** Applies the expressions and bones and leaves the result in each part's `out`. */
+    fun move(v: Map<String, Float>) {
+        pose()
+        val bones = Array(joints.size) { j -> M4.mul(nodes[joints[j]].world, inverse.copyOfRange(j * 16, j * 16 + 16)) }
+        val m = FloatArray(12)
+        parts.forEachIndexed { pi, p ->
+            val q = p.moved; p.pos.copyInto(q)
+            for ((name, s) in morphs[pi]) {
+                val w = v[name] ?: continue; if (w < .002f) continue
+                for (i in s.at.indices) { val o = s.at[i] * 3; q[o] += s.d[i * 3] * w; q[o + 1] += s.d[i * 3 + 1] * w; q[o + 2] += s.d[i * 3 + 2] * w }
+            }
+            val l = p.line; val n = p.nor
+            for (i in 0 until p.count) {
+                m.fill(0f)
+                for (k in 0..3) { val w = p.weight[i * 4 + k]; if (w == 0f) continue
+                    val o = bones[p.joint[i * 4 + k]]
+                    m[0] += o[0] * w; m[1] += o[1] * w; m[2] += o[2] * w; m[3] += o[4] * w; m[4] += o[5] * w; m[5] += o[6] * w; m[6] += o[8] * w; m[7] += o[9] * w; m[8] += o[10] * w; m[9] += o[12] * w; m[10] += o[13] * w; m[11] += o[14] * w }
+                val x = q[i * 3]; val y = q[i * 3 + 1]; val z = q[i * 3 + 2]; val a = n[i * 3]; val b = n[i * 3 + 1]; val c = n[i * 3 + 2]; val o = i * 6
+                l[o] = m[0] * x + m[3] * y + m[6] * z + m[9]; l[o + 1] = m[1] * x + m[4] * y + m[7] * z + m[10]; l[o + 2] = m[2] * x + m[5] * y + m[8] * z + m[11]
+                l[o + 3] = m[0] * a + m[3] * b + m[6] * c; l[o + 4] = m[1] * a + m[4] * b + m[7] * c; l[o + 5] = m[2] * a + m[5] * b + m[8] * c
+            }
+            p.out.position(0); p.out.put(l); p.out.position(0)
+        }
+    }
+
+    /** Puts the head over the face: tracker units are centimetres, the avatar's are metres. */
+    fun place(head: FloatArray): FloatArray {
+        val k = 95 * Settings["size"] / 100
+        val fit = M4.scale(M4.mul(M4.rotY(PI.toFloat()), M4.rotX((Settings["tip"] * PI / 180).toFloat())), k)
+        val e = M4.point(fit, eye[0], eye[1], eye[2])
+        return M4.mul(head, M4.move(fit, -e[0], 2.6f + Settings["up"] - e[1], .5f + Settings["fwd"] - e[2]))
+    }
+}
+
+/** The tracker assumes a camera with this opening angle, so its matrix can be used as it is. */
+const val FOV = 63.0
+
+object Shaders {
+    const val HEAD_V = """#version 300 es
+layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec2 t;
+uniform mat4 model, view; out vec3 vN; out vec2 vT;
+void main(){ vN = mat3(model) * n; vT = t; gl_Position = view * model * vec4(p, 1.); }"""
+    const val HEAD_F = """#version 300 es
+precision highp float;
+in vec3 vN; in vec2 vT; out vec4 o;
+uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uColour, uShade;
+void main(){
+  vec3 c = texture(map, vT).rgb * base.rgb, n = normalize(vN);
+  if (!gl_FrontFacing) n = -n;
+  c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade);
+  c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
+  o = vec4(clamp(c, 0., 1.), 1.);
+}"""
+    const val MIX_V = """#version 300 es
+out vec2 u; uniform float mirror;
+void main(){ vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); u = vec2(mix(q.x, 1. - q.x, mirror), q.y); gl_Position = vec4(q * 2. - 1., 0., 1.); }"""
+    /** `turnX` and `turnY` turn an upright place into one on the camera's own, sideways picture. */
+    const val MIX_F = """#version 300 es
+precision highp float;
+in vec2 u; out vec4 o;
+uniform sampler2D film, layer; uniform vec3 turnX, turnY; uniform vec2 px, mid; uniform float soft, shadow, head;
+void main(){
+  vec3 at = vec3(u.x, 1. - u.y, 1.);
+  vec3 v = texture(film, vec2(dot(turnX, at), dot(turnY, at))).rgb;
+  vec4 a = textureLod(layer, u, 0.);
+  float near = textureLod(layer, u, 3.).a;
+  if (soft > 0. && near > .001 && near < .999) {
+    vec2 s = px * soft; a *= 4.;
+    a += (textureLod(layer, u + vec2(s.x, 0.), 0.) + textureLod(layer, u - vec2(s.x, 0.), 0.) + textureLod(layer, u + vec2(0., s.y), 0.) + textureLod(layer, u - vec2(0., s.y), 0.)) * 2.;
+    a += textureLod(layer, u + s, 0.) + textureLod(layer, u - s, 0.) + textureLod(layer, u + vec2(s.x, -s.y), 0.) + textureLod(layer, u + vec2(-s.x, s.y), 0.);
+    a /= 16.;
+  }
+  if (shadow > 0. && a.a < .999) {
+    vec2 q = (u - mid) / px / max(head, 1.);
+    float m = smoothstep(.12, .3, -q.y) * (1. - smoothstep(.22, .42, abs(q.x)));
+    if (m > .001 && q.y > -1.) {
+      float d = 0.; vec2 r = px * head * .07;
+      for (int i = 0; i < 12; i++) { float t = float(i) * .5236; d += textureLod(layer, u + vec2(0., px.y * head * .10) + vec2(cos(t), sin(t)) * r * ((i & 1) == 0 ? 1. : .5), 4.).a; }
+      v *= 1. - shadow * m * smoothstep(0., 1., d / 12.);
+    }
+  }
+  o = vec4(v * (1. - a.a) + a.rgb, 1.);
+}"""
+    /** For a picture that must be turned clockwise by this many degrees to stand upright. */
+    fun turn(degrees: Int): Pair<FloatArray, FloatArray> = when ((degrees % 360 + 360) % 360) {
+        90 -> floatArrayOf(0f, 1f, 0f) to floatArrayOf(-1f, 0f, 1f)
+        180 -> floatArrayOf(-1f, 0f, 1f) to floatArrayOf(0f, -1f, 1f)
+        270 -> floatArrayOf(0f, -1f, 1f) to floatArrayOf(1f, 0f, 0f)
+        else -> floatArrayOf(1f, 0f, 0f) to floatArrayOf(0f, 1f, 0f)
+    }
+}

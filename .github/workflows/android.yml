@@ -1,0 +1,47 @@
+name: Build avatar camera
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', 'tools/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      # The same signing key every time, so a new version installs over the old one.
+      - uses: actions/cache@v4
+        with: { path: ~/.android/debug.keystore, key: signing-1 }
+      - run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Avatar camera test"
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - name: Build for an emulated phone
+        working-directory: android
+        run: gradle :app:assembleRelease -Pabi=x86_64 --no-daemon && cp app/build/outputs/apk/release/app-release.apk /tmp/emulator.apk
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Run it on an emulated phone
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back virtualscene
+          disable-animations: true
+          script: bash tools/emulator_test.sh
+      - name: Build for real phones
+        working-directory: android
+        run: gradle :app:assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk ../avatar-camera.apk
+      - name: Offer the APK as a download
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view native-app >/dev/null 2>&1 || gh release create native-app --prerelease --title "Avatar camera (test version)" --notes "Android app that puts your avatar's head on you. Bring your own head file. It has no internet access."
+          gh release upload native-app avatar-camera.apk --clobber

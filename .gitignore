@@ -6,3 +6,6 @@
 native-test/app/src/main/assets/
 native-test/**/build/
 native-test/.gradle/
+android/app/src/main/assets/
+android/**/build/
+android/.gradle/
