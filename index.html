@@ -325,7 +325,7 @@ function renderHead(p, dt, on) {
 function draw(id, now) {
   if (id !== run) return;
   requestAnimationFrame(t => draw(id, t));
-  const want = gaps.length > 4 ? clamp([...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * .85)] + 10, 60, 450) : 200;
+  const want = gaps.length > 4 ? clamp([...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * .85)] + 10, 60, 300) : 200;
   hold += (want - hold) * .03;
   const until = performance.now() - (match ? hold : 0);
   let f = null;
@@ -390,14 +390,30 @@ $('calib').onclick = async () => {
 };
 
 // ---------- finished video ----------
-let job = null, clipFile = null, track = null, doneBlob = null, doneUrl = '', hqNote = '', MB = null;
+let job = null, clipFile = null, track = null, doneBlob = null, doneUrl = '', hqNote = '', MB = null, clipCopy = null;
 const hqSay = t => { $('hqmsg').textContent = t; };
 const left = s => s > 90 ? `about ${Math.round(s / 60)} min left` : `about ${Math.max(5, Math.round(s / 5) * 5)} s left`;
 const MAX = 60;
 
+// Some Android versions fail with "network error" when a picked file is read in small pieces,
+// so the clip is copied into memory once, trying three ways to read it.
+async function copyClip(file) {
+  if (file.size > 600e6) return file;
+  const ways = [
+    () => file.arrayBuffer(),
+    () => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsArrayBuffer(file); }),
+    async () => { const u = URL.createObjectURL(file); try { return await (await fetch(u)).arrayBuffer(); } finally { URL.revokeObjectURL(u); } }
+  ];
+  const errors = [];
+  for (const way of ways) {
+    try { const b = await way(); if (b.byteLength) return new Blob([b], { type: file.type }); errors.push('empty'); }
+    catch (e) { errors.push(e.name || String(e)); }
+  }
+  throw new Error('the phone would not let the app read this clip (' + errors.join(', ') + '). Copy it to your Downloads folder and pick it from there');
+}
 async function openClip(file) {
   MB ??= await import('./mediabunny.js');
-  const input = new MB.Input({ formats: MB.ALL_FORMATS, source: new MB.BlobSource(file) });
+  const input = new MB.Input({ formats: MB.ALL_FORMATS, source: new MB.BlobSource(file, { useStreamReader: false }) });
   const v = await input.getPrimaryVideoTrack();
   if (!v) throw new Error('this file has no video');
   if (!await v.canDecode()) throw new Error('Chrome cannot read this clip’s format. Turn off HEVC (high efficiency) video in your camera settings and film again');
@@ -508,16 +524,20 @@ async function makeVideo() {
   if (job) return;
   if (!avatar) { hqSay('Load the head file first.'); return; }
   stop(); say(''); $('stage').className = '';
-  const me = job = { off: false }; let lock = null;
+  const me = job = { off: false }; let lock = null, stage = '';
   $('work').hidden = $('cancel').hidden = false; $('clipL').hidden = $('again').hidden = $('done').hidden = true; $('bar').value = 0;
   $('gl').style.visibility = 'hidden';
   try { lock = await navigator.wakeLock?.request('screen'); } catch {}
   try {
-    hqSay('Opening the clip…');
-    if (!track) track = await trackClip(clipFile, me);
+    stage = 'opening the clip'; hqSay('Opening the clip…');
+    if (!clipCopy) clipCopy = await copyClip(clipFile);
+    if (me.off) throw new Error('off');
+    stage = 'following your face';
+    if (!track) track = await trackClip(clipCopy, me);
     say('');
     if (me.off || !track) throw new Error('off');
-    const r = await renderClip(clipFile, me);
+    stage = 'adding the avatar';
+    const r = await renderClip(clipCopy, me);
     doneBlob = r.blob;
     if (doneUrl) URL.revokeObjectURL(doneUrl);
     $('res').src = doneUrl = URL.createObjectURL(doneBlob); $('done').hidden = false;
@@ -525,13 +545,15 @@ async function makeVideo() {
     hqSay(`Ready, ${(doneBlob.size / 1e6).toFixed(1)} MB.` + (r.mute ? ' The sound could not be carried over.' : '') + ' You can move the sliders and make it again without waiting for step 1.');
   } catch (e) {
     say('');
-    hqSay(me.off || e.message === 'off' ? 'Cancelled.' : 'Could not make the video: ' + (e.message || e) + '.');
+    const off = me.off || e.message === 'off';
+    if (!off) hqNote = `Video failed while ${stage}: ${e.name || 'Error'}: ${e.message || e}; clip ${clipFile.type || 'unknown type'}, ${(clipFile.size / 1e6).toFixed(1)} MB`;
+    hqSay(off ? 'Cancelled.' : `Could not make the video. It stopped while ${stage}: ${e.message || e}. Tap Copy results to keep the details.`);
   } finally {
     job = null; lock?.release?.().catch?.(() => {});
     $('work').hidden = $('cancel').hidden = true; $('clipL').hidden = false; $('again').hidden = !track;
   }
 }
-$('clip').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!avatar) { hqSay('Load the head file first.'); return; } clipFile = f; track = null; makeVideo(); };
+$('clip').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!avatar) { hqSay('Load the head file first.'); return; } clipFile = f; clipCopy = null; track = null; makeVideo(); };
 $('again').onclick = makeVideo;
 $('cancel').onclick = () => { if (job) { job.off = true; job.conv?.cancel(); hqSay('Cancelling…'); } };
 $('save').onclick = async () => {
@@ -569,7 +591,7 @@ $('copy').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Ready for offline use.'; navigator.storage?.persist?.(); })
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 2. Ready for offline use.'; navigator.storage?.persist?.(); })
     .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
 }
 </script>
