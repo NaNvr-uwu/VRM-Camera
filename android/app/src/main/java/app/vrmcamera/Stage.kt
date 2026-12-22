@@ -91,7 +91,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         waiting.removeFirst()
     }
 
-    fun setAvatar(a: Avatar) = queueEvent { avatar = a; fresh = true; requestRender() }
+    fun setAvatar(a: Avatar?) = queueEvent { avatar = a; fresh = true; requestRender() }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         headP = program(Shaders.HEAD_V, Shaders.HEAD_F); mixP = program(Shaders.MIX_V, Shaders.MIX_F)

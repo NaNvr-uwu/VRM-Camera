@@ -249,7 +249,7 @@ class Avatar(file: ByteArray) {
         pose()
         val l = nodes.find { it.name.replace(".", "") == "eyeL" }; val r = nodes.find { it.name.replace(".", "") == "eyeR" }
         for (i in 0..2) eye[i] = if (l != null && r != null) (l.world[12 + i] + r.world[12 + i]) / 2 else floatArrayOf(0f, .128f, -.02f)[i]
-        for (n in nodes) { val s = n.name.replace(".", ""); if (Regex("^(ear1|earA1|hairroot00[123])").containsMatchIn(s)) springs += Spring(n, if (s.startsWith("ear")) 1f else .6f) }
+        for (n in nodes) { val s = n.name.replace(".", ""); if (Regex("^(ear1|earA1|hairroot00[123]|hair0)", RegexOption.IGNORE_CASE).containsMatchIn(s)) springs += Spring(n, if (s.startsWith("ear", true)) 1f else .6f) }
         move(emptyMap())
     }
 

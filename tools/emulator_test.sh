@@ -16,8 +16,11 @@ adb shell input keyevent HOME; sleep 2; adb shell am start -W -n $A/.MainActivit
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ei record 16; sleep 18; shot D; sleep 17
 adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/v.mp4
 python3 tools/check_video.py /tmp/v.mp4 /tmp/v.png; adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot E; unset -f adb
-echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # the same on a phone whose encoder never announces the end
-adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez noend true --ei record 12; sleep 32
-echo "NOEND $(adb logcat -d -s AVATAR | tail -1 | cut -c1-420)"; shot F
+echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # two avatars, each with its own size, that survive a restart; then back to the first one
+adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez twin true; sleep 14; shot F
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 11; shot G
+adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1 || true; adb pull /sdcard/u.xml /tmp/u.xml >/dev/null 2>&1 || true
+P=$(python3 -c "
+import re; t=open('/tmp/u.xml').read(); m=re.search(r'text=\"Avatar 1\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]',t); a=list(map(int,m.groups())); print((a[0]+a[2])//2,(a[1]+a[3])//2)") && adb shell input tap $P && sleep 5 && shot H || echo "could not tap the first avatar"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

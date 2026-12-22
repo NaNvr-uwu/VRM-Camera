@@ -70,7 +70,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("app", MODE_PRIVATE)
-        for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = prefs.getFloat("s-" + s.key, s.normal).coerceIn(s.from, s.to)
+        readList(); readSliders()
+        if (prefs.getInt("sound", 2) == 1) prefs.edit().remove("sound").apply() // that choice was too quiet and is gone
         Face.calm = scores("calm"); Face.most = scores("most") ?: emptyMap()
         demo = intent.getBooleanExtra("demo", false)
         stage = Stage(this) { camera.giveBack(it) }
@@ -80,6 +81,8 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.start(prefs.getBoolean("front", true)) else ask.launch(Manifest.permission.CAMERA)
         tick()
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(!intent.getBooleanExtra("mute", false)); main.postDelayed({ stop() }, n * 1000L) }, 8000) }
+        if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
+            add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
@@ -120,12 +123,17 @@ class MainActivity : ComponentActivity() {
         }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(24)) }
         calibrate = button("Calibrate my face") { coach() }
-        list.addView(row(button("Load head file") { pick.launch(arrayOf("*/*")) }, button("Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); camera.start(f) }))
-        list.addView(row(calibrate, button("Set relaxed face") { relax() }))
+        chips = LinearLayout(this)
+        manage = row(button("Rename") { rename() }, button("Remove") { remove() })
+        list.addView(label("Avatars", 20f, true))
+        list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
+        list.addView(manage)
+        list.addView(row(button("Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); camera.start(f) }, button("Set relaxed face") { relax() }))
+        list.addView(row(calibrate))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
         watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
-        val kinds = arrayOf("Camera", "Clear voice", "Natural")
-        list.addView(button("Sound: ${kinds[prefs.getInt("sound", 0)]}") { val n = (prefs.getInt("sound", 0) + 1) % 3; prefs.edit().putInt("sound", n).apply(); it.text = "Sound: ${kinds[n]}" })
+        val kinds = arrayOf("Camera", "", "Natural")
+        list.addView(button("Sound: ${kinds[prefs.getInt("sound", 2)]}") { val n = 2 - prefs.getInt("sound", 2); prefs.edit().putInt("sound", n).apply(); it.text = "Sound: ${kinds[n]}" })
         list.addView(watch)
         for ((title, sliders) in Settings.groups) {
             val mine = ArrayList<() -> Unit>()
@@ -138,14 +146,15 @@ class MainActivity : ComponentActivity() {
                 bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { if (user) { Settings[s.key] = s.from + p * s.step; put() } }
                     override fun onStartTrackingTouch(b: SeekBar) {}
-                    override fun onStopTrackingTouch(b: SeekBar) { prefs.edit().putFloat("s-" + s.key, Settings[s.key]).apply() }
+                    override fun onStopTrackingTouch(b: SeekBar) { prefs.edit().putFloat(key(s), Settings[s.key]).apply() }
                 })
                 put(); rows += s to ::put
-                mine += { Settings[s.key] = s.normal; prefs.edit().remove("s-" + s.key).apply(); put() }
+                mine += { Settings[s.key] = s.normal; prefs.edit().remove(key(s)).apply(); put() }
                 list.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(46)
                     addView(label(s.name, 15f), LinearLayout.LayoutParams(dp(124), -2)); addView(bar, LinearLayout.LayoutParams(0, -2, 1f)); addView(value, LinearLayout.LayoutParams(dp(44), -2)) })
             }
         }
+        drawAvatars()
         panel = ScrollView(this).apply { addView(list) }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(18, 13, 11))
@@ -163,7 +172,7 @@ class MainActivity : ComponentActivity() {
         metrics.text = (since?.let { String.format(Locale.US, "REC %d:%02d   ", it / 60, it % 60) } ?: "") + (if (hot) "phone is hot   " else "") + "${s.shown} pictures/s   ${s.tracked} head updates/s   ${s.delay} ms delay   ${s.tracking} ms tracking"
         if (!coaching && SystemClock.uptimeMillis() > quietUntil) say(when {
             problem.isNotEmpty() -> problem
-            stage.avatar == null -> "Load your head file to start."
+            avatars.isEmpty() -> "Add your avatar's head file to start."
             s.shown == 0 -> "Starting the camera…"
             !s.face -> "No face found"
             else -> "" })
@@ -191,7 +200,7 @@ class MainActivity : ComponentActivity() {
         starting = true
         files.execute {
             try {
-                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 0), camera.front) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
+                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 2), camera.front) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
                 runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
             } catch (e: Throwable) { runOnUiThread { starting = false; lastNote = "could not start, $e"; say("Could not start recording: ${e.message}", 5000) } }
         }
@@ -213,23 +222,87 @@ class MainActivity : ComponentActivity() {
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }
 
-    // ---------- head file ----------
+    // ---------- avatars: each has its own head file and slider settings ----------
+    private class Saved(val id: String, var name: String)
+    private val avatars = ArrayList<Saved>()
+    private var active = ""
+    private lateinit var chips: LinearLayout
+    private lateinit var manage: View
+    private fun headFile(id: String) = File(File(filesDir, "avatars").apply { mkdirs() }, "$id.glb")
+    /** Smoothness belongs to the phone, everything else to the avatar. */
+    private fun key(s: Slider, id: String = active) = if (s.key == "flow" || id.isEmpty()) "s-${s.key}" else "s-$id-${s.key}"
+    private fun readList() {
+        avatars.clear(); prefs.getString("avatars", "")!!.lines().filter { "\t" in it }.forEach { avatars += Saved(it.substringBefore("\t"), it.substringAfter("\t")) }
+        active = prefs.getString("active", "")!!.takeIf { a -> avatars.any { it.id == a } } ?: avatars.firstOrNull()?.id ?: ""
+    }
+    private fun keepList() = prefs.edit().putString("avatars", avatars.joinToString("\n") { it.id + "\t" + it.name }).putString("active", active).apply()
+    private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = prefs.getFloat(key(s), s.normal).coerceIn(s.from, s.to); rows.forEach { it.second() } }
+    private fun activeName() = avatars.find { it.id == active }?.name ?: "none"
+
+    private fun drawAvatars() {
+        chips.removeAllViews()
+        for (a in avatars) chips.addView(button(a.name) { if (a.id != active) switchTo(a.id) }.apply {
+            if (a.id == active) { backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(217, 58, 11)); setTextColor(Color.WHITE); contentDescription = "${a.name}, in use" } })
+        chips.addView(button("+ Add avatar") { pick.launch(arrayOf("*/*")) })
+        manage.visibility = if (active.isEmpty()) View.GONE else View.VISIBLE
+    }
+    private fun use(id: String, a: Avatar?) { active = id; keepList(); readSliders(); stage.setAvatar(a); drawAvatars() }
+    private fun switchTo(id: String) {
+        say("Changing avatar…", 20_000)
+        files.execute {
+            try { val a = Avatar(headFile(id).readBytes()); runOnUiThread { if (avatars.any { it.id == id }) use(id, a); say("") } }
+            catch (e: Throwable) { runOnUiThread { say("This avatar could not be read: ${e.message}", 5000) } }
+        }
+    }
+    /** Runs on the file thread. */
+    private fun add(b: ByteArray, name: String) {
+        val a = Avatar(b); val id = java.lang.Long.toString(System.currentTimeMillis(), 36)
+        headFile(id).writeBytes(b)
+        runOnUiThread {
+            // Fit starts fresh, but the light is the same room.
+            prefs.edit().apply { for (s in Settings.groups[1].second) putFloat(key(s, id), Settings[s.key]) }.apply()
+            avatars += Saved(id, name); use(id, a); say("$name added.", 1500)
+        }
+    }
     private fun load(uri: Uri) {
-        say("Loading the head…", 60_000)
+        say("Loading the avatar…", 60_000)
         files.execute {
             try {
                 val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
                 require(size < 60_000_000) { "that file is ${size / 1_000_000} MB. Use the small head file, not the full avatar" }
-                val b = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-                val a = Avatar(b)
-                File(filesDir, "head.glb").writeBytes(b)
-                stage.setAvatar(a); runOnUiThread { say("Head loaded.", 1200) }
+                val shown = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Avatar"
+                val name = shown.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
+                add(contentResolver.openInputStream(uri)!!.use { it.readBytes() }, name)
             } catch (e: Throwable) { runOnUiThread { say("Could not load it: ${e.message}", 5000) } }
         }
     }
-    private fun loadSaved() = files.execute {
-        val f = listOfNotNull(File(filesDir, "head.glb"), getExternalFilesDir(null)?.let { File(it, "head.glb") }).firstOrNull { it.exists() } ?: return@execute
-        try { stage.setAvatar(Avatar(f.readBytes())) } catch (e: Throwable) { runOnUiThread { say("The saved head could not be read: ${e.message}", 5000) } }
+    private fun loadSaved() {
+        if (active.isNotEmpty()) { switchTo(active); return }
+        files.execute { // a head from an older version of the app keeps its settings
+            val f = listOfNotNull(File(filesDir, "head.glb"), getExternalFilesDir(null)?.let { File(it, "head.glb") }).firstOrNull { it.exists() } ?: return@execute
+            try {
+                val b = f.readBytes(); val a = Avatar(b); headFile("first").writeBytes(b); File(filesDir, "head.glb").delete()
+                runOnUiThread {
+                    prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) putFloat(key(s, "first"), Settings[s.key]) }.apply()
+                    avatars += Saved("first", "Avatar 1"); use("first", a)
+                }
+            } catch (e: Throwable) { runOnUiThread { say("The saved head could not be read: ${e.message}", 5000) } }
+        }
+    }
+    private fun rename() {
+        val a = avatars.find { it.id == active } ?: return
+        val box = android.widget.EditText(this).apply { setText(a.name); setSingleLine(); selectAll(); contentDescription = "New name" }
+        android.app.AlertDialog.Builder(this).setTitle("Rename avatar").setView(box).setNegativeButton("Cancel", null)
+            .setPositiveButton("Rename") { _, _ -> val n = box.text.toString().replace(Regex("[\\t\\n]"), " ").trim().take(24); if (n.isNotEmpty()) { a.name = n; keepList(); drawAvatars() } }.show()
+    }
+    private fun remove() {
+        val a = avatars.find { it.id == active } ?: return
+        android.app.AlertDialog.Builder(this).setTitle("Remove ${a.name}?").setMessage("This deletes its head file and settings from the app. The file you loaded it from stays where it is.").setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                avatars.remove(a); files.execute { headFile(a.id).delete() }
+                prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key != "flow") remove(key(s, a.id)) }.apply()
+                val next = avatars.firstOrNull(); if (next != null) switchTo(next.id) else use("", null)
+            }.show()
     }
 
     // ---------- calibration ----------
@@ -251,7 +324,7 @@ class MainActivity : ComponentActivity() {
         fun step(i: Int) {
             if (i == steps.size) {
                 Face.calm = rest; Face.most = best; keep()
-                for (k in arrayOf("brows", "eyes", "mouth")) { Settings[k] = 100f; prefs.edit().putFloat("s-$k", 100f).apply() }; rows.forEach { it.second() }
+                for (k in arrayOf("brows", "eyes", "mouth")) { Settings[k] = 100f; prefs.edit().putFloat(if (active.isEmpty()) "s-$k" else "s-$active-$k", 100f).apply() }; rows.forEach { it.second() }
                 end("Done. The avatar now uses your own range." + if (weak.isEmpty()) "" else " Barely picked up: ${weak.joinToString("; ")}.", if (weak.isEmpty()) 2500 else 6000); return
             }
             val (text, keys) = steps[i]; say("${i + 1} of ${steps.size}: $text")
@@ -275,6 +348,7 @@ class MainActivity : ComponentActivity() {
         val t = listOf("Native app ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${if (camera.front) "front" else "back"} camera ${s.w} × ${s.h}",
             "Pictures/s: ${s.shown}, head updates/s: ${s.tracked}, delay ms: ${s.delay}, tracking ms: ${s.tracking}, draw ms: ${String.format(Locale.US, "%.1f", s.draw)}, power saving ${if (p.isPowerSaveMode) "ON" else "off"}, heat $heat",
             "Last video: " + (current?.let { "still running [" + it.note() + "]" } ?: lastNote.ifEmpty { "none" }),
+            "Avatar: ${activeName()}, ${avatars.size} saved",
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },
             "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)
