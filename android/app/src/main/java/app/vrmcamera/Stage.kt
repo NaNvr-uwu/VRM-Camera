@@ -111,7 +111,8 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             giveBack(f.picture)
             drawHead(f, dt)
             last = f
-            recorder?.let { r -> r.picture(f.taken) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); blend(f, 0, 0, r.w, r.h, false) } // 0 is the video's own surface here }
+            // Inside `picture`, framebuffer 0 is the video's own surface.
+            recorder?.let { r -> r.picture(f.taken) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); blend(f, 0, 0, r.w, r.h, false) } }
             val now = SystemClock.elapsedRealtimeNanos()
             synchronized(waiting) {
                 shown += now; while (shown.first() < now - 2_000_000_000L) shown.removeFirst()
