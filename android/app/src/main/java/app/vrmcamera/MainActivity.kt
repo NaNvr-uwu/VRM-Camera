@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         loadSaved()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.start(prefs.getBoolean("front", true)) else ask.launch(Manifest.permission.CAMERA)
         tick()
-        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(true); main.postDelayed({ stage.stopRecording() }, n * 1000L) }, 8000) } // for the automatic test
+        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(!intent.getBooleanExtra("mute", false)); main.postDelayed({ stage.stopRecording() }, n * 1000L) }, 8000) } // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
     override fun onPause() { stage.stopRecording(); stage.onPause(); super.onPause() }
@@ -162,6 +162,7 @@ class MainActivity : ComponentActivity() {
             s.shown == 0 -> "Starting the camera…"
             !s.face -> "No face found"
             else -> "" })
+        if (demo) android.util.Log.i("AVATAR", "${s.shown} shown ${s.tracked} tracked ${s.draw} draw ${camera.note()} recorded ${stage.recorder?.pictures} waited ${stage.recorder?.waited}")
         main.postDelayed(::tick, 400)
     }
 

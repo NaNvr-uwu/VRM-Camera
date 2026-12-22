@@ -18,5 +18,8 @@ adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/Avatar
 command -v ffprobe >/dev/null || (sudo apt-get update -q >/dev/null; sudo apt-get install -yq ffmpeg >/dev/null)
 echo "VIDEO $(ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames,start_time,duration -of compact /tmp/v.mp4 | tr '\n' ' ')"
 ffmpeg -v error -y -ss 2 -i /tmp/v.mp4 -frames:v 1 /tmp/v.png; adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot E; unset -f adb
+echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; adb logcat -c
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez mute true --ei record 6; sleep 20
+echo LOGMUTE; adb logcat -d -s AVATAR | tail -45 | cut -c20-
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

@@ -58,6 +58,9 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var stamp = 0L
     private var count = 0
+    @Volatile var came = 0; private set
+    @Volatile var skipped = 0; private set
+    fun note() = "camera $came skipped $skipped queued ${queued.get()} made $made spare ${spare.size}"
     @Volatile private var closed = false
     @Volatile var front = true; private set
     @Volatile private var session = 0
@@ -98,10 +101,10 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     fun giveBack(b: Bitmap) { spare += b }
 
     private fun take(image: ImageProxy, mirror: Boolean) {
-        val now = SystemClock.elapsedRealtimeNanos()
+        val now = SystemClock.elapsedRealtimeNanos(); came++
         val frame = image.use {
             // Three pictures may wait for the tracker; beyond that it is better to skip one than to fall behind.
-            if (closed || queued.get() >= 2) return
+            if (closed || queued.get() >= 2) { skipped++; return }
             var b = spare.poll()
             while (b != null && (b.width != it.width || b.height != it.height)) { b.recycle(); made--; b = spare.poll() }
             if (b == null) { if (made >= 12) return; b = Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888); made++ }

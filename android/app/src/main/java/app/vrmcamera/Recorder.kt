@@ -43,6 +43,8 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     @Volatile private var first = -1L // time of the first picture, in microseconds
     @Volatile private var last = -1L
     private var problem: String? = null
+    @Volatile var pictures = 0; private set
+    @Volatile var waited = 0L; private set
     val startedAt = SystemClock.elapsedRealtime()
 
     private class Sample(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
@@ -102,7 +104,9 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             if (first < 0) first = us
             last = us
             EGLExt.eglPresentationTimeANDROID(d, e, (us - first) * 1000)
+            val t = System.nanoTime()
             check(EGL14.eglSwapBuffers(d, e)) { "drawing the video failed (${EGL14.eglGetError()})" }
+            pictures++; waited += (System.nanoTime() - t) / 1_000_000
         } catch (e: Throwable) { problem = e.message; finish() }
         finally { EGL14.eglMakeCurrent(d, s, rs, c) }
     }
