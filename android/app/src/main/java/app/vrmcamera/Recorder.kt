@@ -45,6 +45,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     private var problem: String? = null
     @Volatile var pictures = 0; private set
     @Volatile var waited = 0L; private set
+    private var awake = 0L
     val startedAt = SystemClock.elapsedRealtime()
 
     private class Sample(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
@@ -94,7 +95,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     /** Drawing thread: runs `draw` onto the video. */
     fun picture(taken: Long, draw: () -> Unit): Unit = synchronized(lock) {
         val us = taken / 1000
-        if (stopping || us <= last) return
+        if (stopping || us <= last || us < awake) return
         val d = EGL14.eglGetCurrentDisplay(); val c = EGL14.eglGetCurrentContext()
         val s = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW); val rs = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
         try {
@@ -107,6 +108,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             EGLExt.eglPresentationTimeANDROID(d, e, if (pictures == 0) 0 else (us - first) * 1000)
             val t = System.nanoTime()
             check(EGL14.eglSwapBuffers(d, e)) { "drawing the video failed (${EGL14.eglGetError()})" }
+            if (pictures == 0) awake = SystemClock.elapsedRealtimeNanos() / 1000 // older pictures waited while the encoder woke up
             pictures++; waited += (System.nanoTime() - t) / 1_000_000
         } catch (e: Throwable) { problem = e.message; finish() }
         finally { EGL14.eglMakeCurrent(d, s, rs, c) }
