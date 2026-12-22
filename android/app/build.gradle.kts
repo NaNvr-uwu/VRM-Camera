@@ -16,6 +16,11 @@ android {
         versionCode = 2; versionName = "0.2"
         ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a") }
     }
+    // Named here because the build tool otherwise looks elsewhere on GitHub and makes a new key every time.
+    signingConfigs.getByName("debug") {
+        val key = File(System.getProperty("user.home"), ".android/debug.keystore")
+        if (key.exists()) { storeFile = key; storePassword = "android"; keyAlias = "androiddebugkey"; keyPassword = "android" }
+    }
     buildTypes { release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") } }
     androidResources { noCompress += "task" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

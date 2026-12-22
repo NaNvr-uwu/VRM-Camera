@@ -1,0 +1,8 @@
+"""Prints what is inside a recorded video and saves one picture from its middle."""
+import av, sys
+c = av.open(sys.argv[1]); v = c.streams.video[0]; sound = c.streams.audio
+t = [float(p.pts * p.time_base) for p in c.demux(v) if p.pts is not None]
+c.seek(0); a = [float(p.pts * p.time_base) for p in c.demux(sound[0]) if p.pts is not None] if sound else []
+gaps = [y - x for x, y in zip(sorted(t), sorted(t)[1:])]
+print('VIDEO', v.codec_context.name, v.width, 'x', v.height, len(t), 'pictures from', round(min(t), 3), 'to', round(max(t), 3), 'longest gap', round(max(gaps or [0]), 3), '| sound', len(a), 'pieces', (round(min(a), 3), round(max(a), 3)) if a else 'none')
+c = av.open(sys.argv[1]); f = list(c.decode(video=0)); f[len(f) // 2].to_image().save(sys.argv[2])
