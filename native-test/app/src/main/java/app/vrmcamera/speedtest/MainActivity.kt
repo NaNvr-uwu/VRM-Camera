@@ -169,11 +169,10 @@ class MainActivity : ComponentActivity() {
     private fun onPicture(image: ImageProxy) {
         val taken = image.imageInfo.timestamp
         val a = System.nanoTime()
-        val upright: Bitmap
-        image.use {
+        val upright: Bitmap = image.use {
             if (!testing || closed || tracker == null) return
             val raw = it.toBitmap()
-            upright = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(it.imageInfo.rotationDegrees.toFloat()) }, true)
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(it.imageInfo.rotationDegrees.toFloat()) }, true)
         }
         cameraFrames++
         val prepared = ms(a)

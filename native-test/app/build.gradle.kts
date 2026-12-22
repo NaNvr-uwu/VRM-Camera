@@ -1,11 +1,11 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 
 // The face model is the same file the web app uses, so both tests are comparable.
-val model by tasks.registering(Copy::class) {
+val copyFaceModel by tasks.registering(Copy::class) {
     from(rootProject.file("../face_landmarker.bin")) { rename { "face_landmarker.task" } }
     into(layout.projectDirectory.dir("src/main/assets"))
 }
-tasks.named("preBuild") { dependsOn(model) }
+tasks.named("preBuild") { dependsOn(copyFaceModel) }
 
 android {
     namespace = "app.vrmcamera.speedtest"
