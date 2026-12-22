@@ -10,7 +10,9 @@ import android.os.SystemClock
 import android.view.Choreographer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
 import kotlin.math.abs
@@ -41,9 +43,25 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     private var meshes = emptyList<Mesh>()
 
     init {
-        setEGLContextClientVersion(3); setEGLConfigChooser(8, 8, 8, 0, 0, 0); preserveEGLContextOnPause = true
+        setEGLContextClientVersion(3); setEGLConfigChooser(::choose); preserveEGLContextOnPause = true
         setRenderer(this); renderMode = RENDERMODE_WHEN_DIRTY
     }
+
+    /** A drawing format that the video encoder accepts too. */
+    private fun choose(egl: EGL10, d: EGLDisplay): EGLConfig {
+        for (extra in arrayOf(intArrayOf(0x3142 /* EGL_RECORDABLE_ANDROID */, 1), intArrayOf())) {
+            val want = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_RENDERABLE_TYPE, 0x40 /* ES 3 */) + extra + intArrayOf(EGL10.EGL_NONE)
+            val list = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
+            if (egl.eglChooseConfig(d, want, list, 1, n) && n[0] > 0) return list[0]!!
+        }
+        throw IllegalStateException("no usable drawing format")
+    }
+
+    @Volatile var recorder: Recorder? = null; private set
+    /** True while the phone is so hot that the costly effects should rest. */
+    @Volatile var easeOff = false
+    fun record(r: Recorder) { recorder = r }
+    fun stopRecording() { val r = recorder ?: return; recorder = null; r.finish(); queueEvent { r.forget() } }
 
     override fun onResume() { super.onResume(); Choreographer.getInstance().removeFrameCallback(this); Choreographer.getInstance().postFrameCallback(this) }
     override fun onPause() { Choreographer.getInstance().removeFrameCallback(this); forgetFrames(); super.onPause() }
@@ -67,6 +85,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         while (n < waiting.size && waiting[n].taken + (hold * 1e6).toLong() <= now) n++
         if (n == 0) return null
         if (!take) return waiting[n - 1]
+        if (recorder != null) return waiting.removeFirst() // a video should not skip pictures
         repeat(n - 1) { giveBack(waiting.removeFirst().picture) }
         waiting.removeFirst()
     }
@@ -91,6 +110,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             giveBack(f.picture)
             drawHead(f, dt)
             last = f
+            recorder?.let { r -> r.picture(f.taken) { blend(f, 0, 0, r.w, r.h, false) } }
             val now = SystemClock.elapsedRealtimeNanos()
             synchronized(waiting) {
                 shown += now; while (shown.first() < now - 2_000_000_000L) shown.removeFirst()
@@ -142,7 +162,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         G.glActiveTexture(G.GL_TEXTURE1); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glUniform1i(u("layer"), 1); G.glActiveTexture(G.GL_TEXTURE0)
         val (tx, ty) = Shaders.turn(f.turn); G.glUniform3fv(u("turnX"), 1, tx, 0); G.glUniform3fv(u("turnY"), 1, ty, 0)
         G.glUniform1f(u("mirror"), if (mirror) 1f else 0f); G.glUniform2f(u("px"), 1f / W, 1f / H)
-        G.glUniform1f(u("soft"), look.soft); G.glUniform1f(u("shadow"), look.shadow)
+        G.glUniform1f(u("soft"), if (easeOff) 0f else look.soft); G.glUniform1f(u("shadow"), if (easeOff) 0f else look.shadow)
         val m = f.head
         if (m != null) {
             val p = M4.point(M4.perspective(FOV, W / H.toFloat(), 1f, 1000f), m[12], m[13], m[14])

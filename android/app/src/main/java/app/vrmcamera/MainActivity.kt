@@ -3,6 +3,7 @@ package app.vrmcamera
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -50,11 +51,17 @@ class MainActivity : ComponentActivity() {
     private val takes = ArrayList<Map<String, Float>>()
     @Volatile private var taking = false
     private var demo = false
+    private lateinit var record: Button
+    private lateinit var watch: Button
+    private var starting = false
+    private var lastVideo: Uri? = null
+    private var lastNote = ""
     private val rows = ArrayList<Pair<Slider, () -> Unit>>()
 
     private val ask = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) camera.start(prefs.getBoolean("front", true)) else { problem = "The app needs the camera. Allow it in Android settings under Apps."; message.text = problem }
     }
+    private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> begin(ok) }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) load(uri) }
 
     override fun onCreate(state: Bundle?) {
@@ -70,9 +77,10 @@ class MainActivity : ComponentActivity() {
         loadSaved()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.start(prefs.getBoolean("front", true)) else ask.launch(Manifest.permission.CAMERA)
         tick()
+        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(true); main.postDelayed({ stage.stopRecording() }, n * 1000L) }, 8000) } // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
-    override fun onPause() { stage.onPause(); super.onPause() }
+    override fun onPause() { stage.stopRecording(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -97,10 +105,13 @@ class MainActivity : ComponentActivity() {
     private fun screen(): View {
         message = label("", 16f).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(10)); setBackgroundColor(Color.argb(190, 11, 8, 7)); visibility = View.GONE }
         metrics = label("", 13f).apply { setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.argb(150, 11, 8, 7)) }
+        record = Button(this).apply { isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); minWidth = dp(150); setOnClickListener { if (stage.recorder != null) stage.stopRecording() else if (!starting) wantRecording() } }
+        look(false)
         val top = FrameLayout(this).apply {
             addView(stage, FrameLayout.LayoutParams(-1, -1))
             addView(message, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             addView(metrics, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            addView(record, FrameLayout.LayoutParams(-2, dp(56), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(40) })
             contentDescription = "Preview. Tap to show or hide the controls."
             setOnClickListener { panel.visibility = if (panel.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
         }
@@ -109,6 +120,8 @@ class MainActivity : ComponentActivity() {
         list.addView(row(button("Load head file") { pick.launch(arrayOf("*/*")) }, button("Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); camera.start(f) }))
         list.addView(row(calibrate, button("Set relaxed face") { relax() }))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
+        watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
+        list.addView(watch)
         for ((title, sliders) in Settings.groups) {
             val mine = ArrayList<() -> Unit>()
             list.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0)
@@ -139,7 +152,10 @@ class MainActivity : ComponentActivity() {
     private fun say(t: String, ms: Long = 0) { message.text = t; message.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE; quietUntil = SystemClock.uptimeMillis() + ms }
     private fun tick() {
         val s = stage.stats()
-        metrics.text = "${s.shown} pictures/s   ${s.tracked} head updates/s   ${s.delay} ms delay   ${s.tracking} ms tracking"
+        val hot = Build.VERSION.SDK_INT >= 29 && getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+        stage.easeOff = hot
+        val since = stage.recorder?.let { (SystemClock.elapsedRealtime() - it.startedAt) / 1000 }
+        metrics.text = (since?.let { String.format(Locale.US, "REC %d:%02d   ", it / 60, it % 60) } ?: "") + (if (hot) "phone is hot   " else "") + "${s.shown} pictures/s   ${s.tracked} head updates/s   ${s.delay} ms delay   ${s.tracking} ms tracking"
         if (!coaching && SystemClock.uptimeMillis() > quietUntil) say(when {
             problem.isNotEmpty() -> problem
             stage.avatar == null -> "Load your head file to start."
@@ -147,6 +163,39 @@ class MainActivity : ComponentActivity() {
             !s.face -> "No face found"
             else -> "" })
         main.postDelayed(::tick, 400)
+    }
+
+    // ---------- recording ----------
+    private fun look(on: Boolean) {
+        record.text = if (on) "Stop" else "Record"
+        record.background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(28).toFloat(); setColor(if (on) Color.rgb(200, 24, 24) else Color.rgb(217, 58, 11)); setStroke(dp(2), Color.WHITE) }
+    }
+    private fun wantRecording() {
+        if (coaching) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin(true) else askMic.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    private fun begin(sound: Boolean) {
+        val s = stage.stats()
+        if (s.w == 0 || stage.recorder != null) { say("The camera is not ready yet.", 1500); return }
+        starting = true
+        files.execute {
+            try {
+                val r = Recorder(applicationContext, s.w, s.h, sound) { uri, problem -> runOnUiThread { ended(uri, problem) } }
+                runOnUiThread { starting = false; stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
+            } catch (e: Throwable) { runOnUiThread { starting = false; say("Could not start recording: ${e.message}", 5000) } }
+        }
+    }
+    private fun describe(u: Uri): String = try {
+        val m = android.media.MediaMetadataRetriever(); m.setDataSource(this, u)
+        val ms = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloat() ?: 0f; val n = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toFloat() ?: 0f
+        val sound = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != null; m.release()
+        String.format(Locale.US, "%.1f s, %.1f pictures/s, %s", ms / 1000, n / (ms / 1000), if (sound) "with sound" else "no sound")
+    } catch (e: Exception) { "saved" }
+    private fun ended(uri: Uri?, problem: String?) {
+        stage.stopRecording(); look(false); panel.visibility = View.VISIBLE
+        lastNote = if (uri == null) "failed, $problem" else describe(uri) + (problem?.let { ", $it" } ?: "")
+        if (uri != null) { lastVideo = uri; watch.visibility = View.VISIBLE }
+        say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: "."}" else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }
 
     // ---------- head file ----------
@@ -210,6 +259,7 @@ class MainActivity : ComponentActivity() {
         val heat = if (Build.VERSION.SDK_INT >= 29) listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown").getOrElse(p.currentThermalStatus) { "?" } else "unknown"
         val t = listOf("Native app ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${if (camera.front) "front" else "back"} camera ${s.w} × ${s.h}",
             "Pictures/s: ${s.shown}, head updates/s: ${s.tracked}, delay ms: ${s.delay}, tracking ms: ${s.tracking}, draw ms: ${String.format(Locale.US, "%.1f", s.draw)}, power saving ${if (p.isPowerSaveMode) "ON" else "off"}, heat $heat",
+            "Last video: " + (lastNote.ifEmpty { "none" }),
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },
             "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)

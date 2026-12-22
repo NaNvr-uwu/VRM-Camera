@@ -1,0 +1,183 @@
+package app.vrmcamera
+
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTimestamp
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLExt
+import android.opengl.EGLSurface
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/**
+ * Writes one video with sound to the gallery. Pictures arrive on the drawing thread with the time the camera took them,
+ * and sound carries the time the microphone heard it, on the same clock. So both stay together however long the drawing took.
+ */
+class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, private val done: (Uri?, String?) -> Unit) {
+    private val video: MediaCodec = MediaCodec.createEncoderByType("video/avc")
+    private var audio: MediaCodec? = null
+    private var mic: AudioRecord? = null
+    private val uri: Uri
+    private val file: android.os.ParcelFileDescriptor
+    private val muxer: MediaMuxer
+    private var surface: Surface? = null
+    private var egl: EGLSurface? = null
+    private val lock = Any()
+    @Volatile private var stopping = false
+    @Volatile private var first = -1L // time of the first picture, in microseconds
+    @Volatile private var last = -1L
+    private var problem: String? = null
+    val startedAt = SystemClock.elapsedRealtime()
+
+    private class Sample(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
+    private val tracks = intArrayOf(-1, -1)
+    private val early = ArrayList<Sample>()
+    private var writing = false
+    private val written = longArrayOf(-1, -1)
+
+    init {
+        val name = "Avatar_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
+        val r = context.contentResolver
+        uri = r.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name); put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/AvatarCamera"); put(MediaStore.Video.Media.IS_PENDING, 1)
+        }) ?: throw IllegalStateException("the gallery did not accept a new video")
+        try {
+            file = r.openFileDescriptor(uri, "rw")!!
+            muxer = MediaMuxer(file.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            video.configure(MediaFormat.createVideoFormat("video/avc", w, h).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, (w * h * 30 * .32f).toInt()); setInteger(MediaFormat.KEY_FRAME_RATE, 30); setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709); setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED); setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            surface = video.createInputSurface(); video.start()
+        } catch (e: Throwable) { r.delete(uri, null, null); video.release(); throw e }
+        val listening = if (sound) try { openMic(); true } catch (e: Throwable) { problem = "without sound: ${e.message}"; audio?.release(); audio = null; mic?.release(); mic = null; false } else false
+        val a = if (listening) thread(name = "sound") { guard { listen() } } else null
+        val v = thread(name = "video") { guard { drain(video, 0, true) } }
+        thread(name = "finish") { v.join(); stopping = true; a?.join(); close() }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openMic() {
+        val size = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        check(size > 0) { "no microphone" }
+        mic = AudioRecord(MediaRecorder.AudioSource.CAMCORDER, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size * 4, RATE))
+        check(mic!!.state == AudioRecord.STATE_INITIALIZED) { "the microphone is in use" }
+        audio = MediaCodec.createEncoderByType("audio/mp4a-latm").apply {
+            configure(MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, 1).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, 160_000); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); start()
+        }
+        mic!!.startRecording()
+        check(mic!!.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "the microphone is in use" }
+    }
+
+    /** Drawing thread: runs `draw` onto the video. */
+    fun picture(taken: Long, draw: () -> Unit): Unit = synchronized(lock) {
+        val us = taken / 1000
+        if (stopping || us <= last) return
+        val d = EGL14.eglGetCurrentDisplay(); val c = EGL14.eglGetCurrentContext()
+        val s = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW); val rs = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
+        try {
+            val e = egl ?: open(d, c).also { egl = it }
+            check(EGL14.eglMakeCurrent(d, e, e, c)) { "drawing the video failed (${EGL14.eglGetError()})" }
+            draw()
+            if (first < 0) first = us
+            last = us
+            EGLExt.eglPresentationTimeANDROID(d, e, (us - first) * 1000)
+            check(EGL14.eglSwapBuffers(d, e)) { "drawing the video failed (${EGL14.eglGetError()})" }
+        } catch (e: Throwable) { problem = e.message; finish() }
+        finally { EGL14.eglMakeCurrent(d, s, rs, c) }
+    }
+    private fun open(d: android.opengl.EGLDisplay, c: android.opengl.EGLContext): EGLSurface {
+        val id = IntArray(1); EGL14.eglQueryContext(d, c, EGL14.EGL_CONFIG_ID, id, 0)
+        val list = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
+        EGL14.eglChooseConfig(d, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, list, 0, 1, n, 0)
+        val e = EGL14.eglCreateWindowSurface(d, list[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+        check(e != null && e != EGL14.EGL_NO_SURFACE) { "this phone could not open the video for drawing (${EGL14.eglGetError()})" }
+        return e
+    }
+    /** Drawing thread, once recording has ended. */
+    fun forget() { egl?.let { EGL14.eglDestroySurface(EGL14.eglGetCurrentDisplay(), it) }; egl = null }
+
+    /** Ends the video. May be called from any thread, more than once. */
+    fun finish(): Unit = synchronized(lock) { if (!stopping) { stopping = true; try { video.signalEndOfInputStream() } catch (e: Throwable) { problem = problem ?: e.message } } }
+
+    private fun guard(run: () -> Unit) = try { run() } catch (e: Throwable) { problem = problem ?: (e.message ?: e.toString()); finish() }
+
+    private fun listen() {
+        val mic = mic!!; val codec = audio!!; val at = AudioTimestamp(); var frames = 0L; var ended = false; var prev = -1L
+        while (!ended) {
+            val i = codec.dequeueInputBuffer(10_000)
+            if (i >= 0) {
+                val b = codec.getInputBuffer(i)!!; b.clear()
+                val n = mic.read(b, minOf(b.capacity(), 4096)); check(n >= 0) { "the microphone stopped" }
+                // When was the first of these samples heard?
+                val us = if (mic.getTimestamp(at, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) (at.nanoTime + (frames - at.framePosition) * 1_000_000_000L / RATE) / 1000
+                    else SystemClock.elapsedRealtimeNanos() / 1000 - n / 2 * 1_000_000L / RATE
+                frames += n / 2
+                ended = stopping && (last < 0 || us > last)
+                val t = maxOf(us, prev + 1); prev = t
+                codec.queueInputBuffer(i, 0, n, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+            }
+            drain(codec, 1, ended)
+        }
+    }
+
+    /** Moves finished pieces into the file. With `all`, keeps going until the encoder says it is finished. */
+    private fun drain(codec: MediaCodec, kind: Int, all: Boolean) {
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val i = codec.dequeueOutputBuffer(info, if (all) 20_000 else 0)
+            if (i == MediaCodec.INFO_TRY_AGAIN_LATER) { if (all) continue else return }
+            if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { ready(kind, codec.outputFormat); continue }
+            if (i < 0) continue
+            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) put(kind, codec.getOutputBuffer(i)!!, info)
+            codec.releaseOutputBuffer(i, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+        }
+    }
+    private fun ready(kind: Int, f: MediaFormat) = synchronized(early) {
+        tracks[kind] = muxer.addTrack(f)
+        if (tracks[0] >= 0 && (audio == null || tracks[1] >= 0)) { muxer.start(); writing = true; early.forEach { write(it.track, it.data, it.info) }; early.clear() }
+    }
+    private fun put(kind: Int, b: ByteBuffer, info: MediaCodec.BufferInfo) = synchronized(early) {
+        if (writing) write(kind, b, info) else {
+            b.position(info.offset); b.limit(info.offset + info.size)
+            early += Sample(kind, ByteBuffer.allocateDirect(info.size).put(b).apply { flip() }, MediaCodec.BufferInfo().apply { set(0, info.size, info.presentationTimeUs, info.flags) })
+        }
+    }
+    private fun write(kind: Int, b: ByteBuffer, info: MediaCodec.BufferInfo) {
+        val t = if (kind == 0) info.presentationTimeUs else info.presentationTimeUs - first
+        if (t < 0 || t <= written[kind] || (kind == 1 && first < 0)) return // sound from before the first picture
+        written[kind] = t; info.presentationTimeUs = t; info.flags = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM.inv()
+        muxer.writeSampleData(tracks[kind], b, info)
+    }
+
+    private fun close() {
+        var ok = writing && written[0] >= 0
+        try { if (writing) muxer.stop() } catch (e: Throwable) { ok = false; problem = problem ?: e.message }
+        for (c in arrayOf<() -> Unit>({ muxer.release() }, { file.close() }, { mic?.stop() }, { mic?.release() }, { audio?.stop() }, { audio?.release() }, { video.stop() }, { video.release() }, { surface?.release() })) try { c() } catch (_: Throwable) {}
+        val r = context.contentResolver
+        if (ok) r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) else r.delete(uri, null, null)
+        done(if (ok) uri else null, problem)
+    }
+    private companion object { const val RATE = 48_000 }
+}
