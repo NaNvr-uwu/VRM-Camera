@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Avatar head test</title>
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><meta name="theme-color" content="#120d0b">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f6efec);--dim:light-dark(#5b5552,#b3a7a1);--hot:light-dark(#d93a0b,#ff6a3d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+h1,b.n{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;margin:0}
+h1{font-size:34px}
+button,label.b{display:inline-flex;align-items:center;justify-content:center;min-height:46px;padding:0 16px;border:1.5px solid var(--ink);border-radius:8px;background:none;color:inherit;font:600 16px "Instrument Sans",system-ui,sans-serif;cursor:pointer}
+.go{background:var(--hot)!important;border-color:var(--hot)!important;color:light-dark(#fff,#120d0b)!important}
+button:focus-visible,label.b:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px}
+[hidden]{display:none!important}
+main{max-width:1100px;margin:auto;padding:16px;display:grid;gap:18px}
+section{display:grid;gap:14px}
+#stage{position:relative;background:#0b0807;border-radius:12px;overflow:hidden;min-height:260px;display:grid;place-items:center}
+#stage canvas{grid-area:1/1;display:block;max-width:100%;max-height:72vh}
+.mir canvas{transform:scaleX(-1)}
+#msg{grid-area:1/1;z-index:2;color:#f6efec;background:#0b0807cc;border-radius:8px;margin:14px;padding:10px 16px;text-align:center;max-width:34em}
+#msg:empty{display:none}
+#vid{position:absolute;width:2px;height:2px;opacity:0;pointer-events:none}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.s{display:grid;grid-template-columns:8em minmax(0,1fr) 3em;gap:10px;align-items:center;min-height:44px}
+.s output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--hot);height:44px;margin:0}
+#stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+#stats span{display:block;font-size:14px;line-height:1.3;color:var(--dim)}b.n{display:block;font-size:34px;font-variant-numeric:tabular-nums}
+p{margin:0;color:var(--dim);max-width:65ch}
+@media(min-width:860px){main{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:start}}
+</style>
+</head>
+<body>
+<main>
+<section>
+  <h1>Avatar head test</h1>
+  <p id="off" role="status">Saving the app on this phone for offline use…</p>
+  <div id="stage"><video id="vid" playsinline muted></video><canvas id="bg" width="2" height="2"></canvas><canvas id="gl" width="2" height="2"></canvas><div id="msg" role="status">First load the head file, then start a camera. The video and the avatar stay on your device.</div></div>
+  <div class="row">
+    <label class="b go" id="loadL">Load head file<input type="file" id="load"></label>
+    <button id="front">Front camera</button>
+    <button id="back">Back camera</button>
+    <label class="b">Use a video file<input type="file" id="file" accept="video/*"></label>
+    <button id="stop" hidden>Stop</button>
+  </div>
+  <div class="row">
+    <button id="calib">Calibrate my face</button>
+    <button id="calm">Set relaxed face</button>
+    <button id="delay">Match video to head: on</button>
+    <button id="show">Avatar: on</button>
+  </div>
+</section>
+<section>
+  <style>
+  h2{font:800 26px/1.05 "Sofia Sans Condensed","Arial Narrow",sans-serif;margin:0}
+  #hq{display:grid;gap:12px;border-block:2px solid var(--ink);padding-block:16px}
+  progress{width:100%;height:14px;accent-color:var(--hot)}
+  #done video{width:100%;max-height:60vh;background:#0b0807;border-radius:12px}
+  #done{display:grid;gap:12px}
+  </style>
+  <div id="hq">
+    <h2>Make a finished video</h2>
+    <p>Film with your camera app, then pick the clip. The first 60 seconds are used. Keep this page open while it works.</p>
+    <div class="row"><label class="b" id="clipL">Choose a clip<input type="file" id="clip" accept="video/*"></label><button id="again" hidden>Make it again with these sliders</button><button id="cancel" hidden>Cancel</button></div>
+    <div id="work" hidden><progress id="bar" max="1" value="0"></progress></div>
+    <p id="hqmsg" role="status"></p>
+    <div id="done" hidden><video id="res" controls playsinline></video><div class="row"><button class="go" id="save">Save video</button></div></div>
+  </div>
+  <div id="sliders"></div>
+  <div class="row"><button id="reset">Reset sliders</button><button id="copy">Copy results</button></div>
+  <div id="stats">
+    <div><b class="n" id="fps">–</b><span>pictures per second</span></div>
+    <div><b class="n" id="trk">–</b><span>head updates per second</span></div>
+    <div><b class="n" id="lag">–</b><span>ms video delay</span></div>
+    <div><b class="n" id="cost">–</b><span>ms to draw</span></div>
+  </div>
+  <p>Look straight ahead with a relaxed face and tap “Set relaxed face” so the avatar rests when you do.</p>
+  <textarea id="out" hidden readonly rows="8" aria-label="Results" style="width:100%;font-size:16px"></textarea>
+</section>
+</main>
+<script type="module">
+import * as THREE from './three/three.module.min.js';
+import { GLTFLoader } from './three/GLTFLoader.js';
+
+const $ = id => document.getElementById(id);
+const say = t => { $('msg').textContent = t; };
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
+const rate = a => a.length > 5 ? Math.round((a.length - 1) * 1000 / (a.at(-1) - a[0])) : 0;
+const vid = $('vid'), bg = $('bg'), bctx = bg.getContext('2d');
+
+// ---------- sliders ----------
+const SL = { size: ['Size', 60, 160, 100], up: ['Up / down', -10, 10, 0], fwd: ['Forward / back', -10, 10, 0], tip: ['Nod angle', -30, 30, 0], brows: ['Brows', 0, 250, 130], eyes: ['Eyes', 0, 250, 110], mouth: ['Mouth', 0, 250, 130], ears: ['Ear bounce', 0, 300, 170] };
+const S = {};
+try { Object.assign(S, JSON.parse(localStorage.getItem('head-sliders-2') || '{}')); } catch {}
+$('sliders').innerHTML = Object.entries(SL).map(([k, [l, a, b]]) => `<label class="s"><span>${l}</span><input type="range" id="s-${k}" min="${a}" max="${b}" step="${k === 'up' || k === 'fwd' ? .5 : 1}"><output id="o-${k}"></output></label>`).join('');
+function putSliders() { for (const k in SL) { S[k] = Number.isFinite(S[k]) ? S[k] : SL[k][3]; $('s-' + k).value = S[k]; $('o-' + k).textContent = S[k]; } }
+putSliders();
+for (const k in SL) $('s-' + k).oninput = e => { S[k] = +e.target.value; $('o-' + k).textContent = S[k]; try { localStorage.setItem('head-sliders-2', JSON.stringify(S)); } catch {} };
+$('reset').onclick = () => { for (const k in SL) S[k] = SL[k][3]; putSliders(); try { localStorage.removeItem('head-sliders-2'); } catch {} };
+
+// ---------- 3D ----------
+const gl = new THREE.WebGLRenderer({ canvas: $('gl'), alpha: true, antialias: true, powerPreference: 'high-performance' });
+gl.setPixelRatio(1);
+const scene = new THREE.Scene();
+// 63 degrees is the camera the tracker assumes, so its head matrix can be used as it is. Units are cm.
+const cam = new THREE.PerspectiveCamera(63, 1, 1, 1000);
+const pose = new THREE.Group(), fit = new THREE.Group();
+pose.add(fit); scene.add(pose); pose.visible = false;
+let avatar = null, morphs = [], ears = [], eyeMid = new THREE.Vector3();
+
+async function loadHead(buffer, name) {
+  const loader = new GLTFLoader();
+  loader.register(p => { p.textureLoader = new THREE.TextureLoader(p.options.manager); return { name: 'plain-images' }; });
+  const g = await loader.parseAsync(buffer, '');
+  const found = [], springs = [];
+  g.scene.traverse(o => {
+    if (o.isMesh) { o.frustumCulled = false; if (o.morphTargetDictionary && 'jawOpen' in o.morphTargetDictionary) found.push(o); }
+    if (/^(ear1|earA1|hairroot00[123])/.test(o.name.replace('.', ''))) springs.push({ o, x: 0, z: 0, vx: 0, vz: 0, k: /^ear/.test(o.name) ? 1 : .6 });
+  });
+  if (!found.length) throw new Error('this file has no face tracking shapes (ARKit names)');
+  const l = g.scene.getObjectByName('eyeL'), r = g.scene.getObjectByName('eyeR');
+  g.scene.updateMatrixWorld(true);
+  if (l && r) eyeMid.addVectors(l.getWorldPosition(new THREE.Vector3()), r.getWorldPosition(new THREE.Vector3())).multiplyScalar(.5); else eyeMid.set(0, .128, -.02);
+  if (avatar) fit.remove(avatar);
+  avatar = g.scene; morphs = found; ears = springs; fit.add(avatar);
+  $('loadL').classList.remove('go'); $('front').classList.add('go');
+  say(`${name} is loaded. Now start a camera.`);
+}
+
+// Keeps the head file in this browser, because allowing the camera reloads the page.
+const store = mode => new Promise((ok, no) => {
+  const q = indexedDB.open('head-test', 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('f');
+  q.onerror = () => no(q.error);
+  q.onsuccess = () => ok(q.result.transaction('f', mode).objectStore('f'));
+});
+$('load').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (f.size > 60e6) { say('That file is ' + Math.round(f.size / 1e6) + ' MB. Use the small head file, not the full avatar.'); return; }
+  try {
+    say('Loading the head…');
+    const b = await f.arrayBuffer();
+    await loadHead(b.slice(0), f.name);
+    try { (await store('readwrite')).put({ name: f.name, b }, 'head'); } catch {}
+  } catch (err) { say('Could not load it: ' + (err.message || err)); }
+};
+try { const q = (await store('readonly')).get('head'); q.onsuccess = () => { if (q.result && !avatar) loadHead(q.result.b, q.result.name).catch(() => {}); }; } catch {}
+
+// ---------- expressions: [resting value, value that counts as full] ----------
+const RANGE = { eyeBlink: [.12, .62], eyeSquint: [.45, 1.1], eyeWide: [.02, .35], mouthFrown: [.02, .32], browDown: [.05, .7], browInnerUp: [.05, .75], browOuterUp: [.08, .75], jawOpen: [.03, .7], mouthPucker: [.25, .95], mouthFunnel: [.03, .4], mouthSmile: [.05, .8], mouthUpperUp: [.05, .75], mouthLowerDown: [.05, .8], mouthClose: [.02, .5] };
+const base = k => k.replace(/(Left|Right)$/, '');
+let calm = null, lastShapes = null, most = {};
+try { const c = JSON.parse(localStorage.getItem('head-face') || 'null'); if (c) { calm = c.calm; most = c.most; } } catch {}
+const keepFace = () => { try { localStorage.setItem('head-face', JSON.stringify({ calm, most })); } catch {} };
+function shape(raw) {
+  const v = {};
+  for (const k in raw) {
+    let [lo, hi] = RANGE[base(k)] ?? [.05, .9];
+    if (calm && most[k]) hi = Math.max(calm[k] + .12, most[k] * .92);
+    const rest = calm ? Math.max(.01, Math.min((calm[k] ?? 0) + .03, hi - .08)) : lo;
+    v[k] = clamp((raw[k] - rest) / (hi - rest));
+  }
+  for (const k of ['eyeWide', 'mouthFrown']) { const m = Math.max(v[k + 'Left'] ?? 0, v[k + 'Right'] ?? 0); v[k + 'Left'] = v[k + 'Right'] = m; }
+  for (const s of ['Left', 'Right']) {
+    // The tracker rarely sees a sneer, so a raised upper lip with lowered brows makes one.
+    v['noseSneer' + s] = Math.max(v['noseSneer' + s] ?? 0, (v['mouthUpperUp' + s] ?? 0) * (v['browDown' + s] ?? 0));
+    v['eyeSquint' + s] *= 1 - v['eyeBlink' + s];
+    v['eyeWide' + s] *= 1 - v['eyeBlink' + s];
+    v['mouthFrown' + s] *= 1 - (v['mouthSmile' + s] ?? 0);
+  }
+  for (const k in v) if (!/^eye(Look|Blink)/.test(k)) v[k] = clamp(v[k] * S[/^brow/.test(k) ? 'brows' : /^eye/.test(k) ? 'eyes' : 'mouth'] / 100);
+  v.mouthClose = Math.min(v.mouthClose ?? 0, v.jawOpen ?? 0);
+  return v;
+}
+
+// ---------- tracking ----------
+let worker = null, run = 0, stream = null, fileUrl = '', source = '';
+let frames = [], poses = [], shown = [], tracked = [], gaps = [], draws = [], hold = 200, match = true, avatarOn = true, mirrored = false;
+
+function getWorker() {
+  if (worker) return Promise.resolve(worker);
+  say('Loading the tracker, about 18 MB the first time…');
+  const w = new Worker('./tracker-worker.js');
+  return new Promise((ok, no) => {
+    w.onmessage = ({ data }) => { if (data.type === 'ready') { worker = w; ok(w); } else { w.terminate(); no(new Error(data.message)); } };
+    w.onerror = e => { w.terminate(); no(new Error(e.message || 'the tracker did not load')); };
+    w.postMessage({ type: 'init', delegate: 'CPU' });
+  });
+}
+function clearFrames() { frames.forEach(f => f.bmp.close()); frames = []; }
+function stop() {
+  run++;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  vid.pause(); vid.srcObject = null; vid.removeAttribute('src'); vid.load();
+  if (fileUrl) { URL.revokeObjectURL(fileUrl); fileUrl = ''; }
+  clearFrames(); poses = []; $('stop').hidden = true;
+}
+async function start(kind, file) {
+  if (job) { hqSay('Cancel the video first.'); return; }
+  stop(); $('gl').style.visibility = '';
+  const id = run;
+  source = kind; shown = []; tracked = []; gaps = []; draws = []; hold = 200;
+  mirrored = kind === 'Front camera'; $('stage').className = mirrored ? 'mir' : '';
+  try {
+    if (file) { fileUrl = URL.createObjectURL(file); vid.src = fileUrl; vid.loop = true; }
+    else {
+      say('Asking for the camera…');
+      if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('', 'NotAllowedError');
+      const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: mirrored ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+      if (id !== run) { s.getTracks().forEach(t => t.stop()); return; }
+      stream = s; vid.srcObject = s;
+    }
+    $('stop').hidden = false;
+    await vid.play();
+    const w = await getWorker();
+    if (id !== run) return;
+    say(avatar ? '' : 'Load the head file to see the avatar.');
+    listen(id, w); capture(id, w); requestAnimationFrame(t => draw(id, t));
+  } catch (e) {
+    if (id !== run) return;
+    stop();
+    say(e.name === 'NotAllowedError' ? 'No camera access here. If you just allowed it, tap the button again. Otherwise allow the camera for this site in Chrome’s settings, or use a video file.'
+      : e.name === 'NotFoundError' ? 'No camera was found. You can use a video file instead.' : 'Could not start: ' + (e.message || e));
+  }
+}
+
+let busy = false;
+function listen(id, w) {
+  busy = false;
+  w.onmessage = ({ data }) => {
+    if (data.type === 'error') { if (id === run) { stop(); say('Tracking stopped: ' + data.message); } return; }
+    if (data.id !== id || id !== run) return;
+    busy = false;
+    const now = performance.now(), prev = poses.at(-1);
+    tracked.push(now); while (tracked[0] < now - 2000) tracked.shift();
+    // A picture taken just after the previous update waits until this one arrives.
+    if (prev) { gaps.push(now - prev.t); if (gaps.length > 40) gaps.shift(); }
+    const p = { t: data.sent, ok: !!data.matrix };
+    if (p.ok) {
+      p.p = new THREE.Vector3(); p.q = new THREE.Quaternion(); p.s = new THREE.Vector3();
+      new THREE.Matrix4().fromArray(data.matrix).decompose(p.p, p.q, p.s);
+      lastShapes = Object.fromEntries(data.shapes); p.v = shape(lastShapes);
+    }
+    poses.push(p); if (poses.length > 30) poses.shift();
+    if (p.ok) takes?.push(lastShapes);
+  };
+}
+function capture(id, w) {
+  let last = -1;
+  const grab = async () => {
+    if (id !== run) return;
+    next();
+    const W = vid.videoWidth, H = vid.videoHeight;
+    if (!W || vid.currentTime === last || frames.length > 20) return;
+    last = vid.currentTime;
+    const t = performance.now(), track = !busy;
+    if (track) busy = true;
+    const k = Math.min(1, 480 / Math.max(W, H));
+    const small = track && createImageBitmap(vid, { resizeWidth: Math.round(W * k), resizeHeight: Math.round(H * k), resizeQuality: 'low' })
+      .then(b => { if (id === run) w.postMessage({ type: 'frame', id, sent: t, bitmap: b }, [b]); else b.close(); }).catch(() => { busy = false; });
+    try { const bmp = await createImageBitmap(vid); if (id === run) { frames.push({ t, bmp }); frames.sort((a, b) => a.t - b.t); } else bmp.close(); } catch {}
+    await small;
+  };
+  const next = () => vid.requestVideoFrameCallback ? vid.requestVideoFrameCallback(grab) : requestAnimationFrame(grab);
+  next();
+}
+
+// ---------- drawing ----------
+const P = new THREE.Vector3(), Q = new THREE.Quaternion(), Z = new THREE.Vector3(1, 1, 1), qPrev = new THREE.Quaternion(), qd = new THREE.Quaternion();
+let hadPose = false, lastT = 0, uiAt = 0;
+function poseAt(t, list = poses) {
+  const poses = list;
+  let i = poses.length - 1;
+  while (i >= 0 && poses[i].t > t) i--;
+  const a = poses[i], b = poses[i + 1];
+  if (!a?.ok) return b?.ok && !a ? { ...b } : null;
+  if (!b?.ok) return a;
+  const f = clamp((t - a.t) / (b.t - a.t)), v = {};
+  for (const k in b.v) v[k] = (a.v[k] ?? 0) + (b.v[k] - (a.v[k] ?? 0)) * f;
+  return { p: P.lerpVectors(a.p, b.p, f), q: Q.slerpQuaternions(a.q, b.q, f), s: Z.lerpVectors(a.s, b.s, f), v };
+}
+function bounce(q, dt) {
+  if (!hadPose) { qPrev.copy(q); return; }
+  qd.copy(qPrev).invert().multiply(q); if (qd.w < 0) qd.set(-qd.x, -qd.y, -qd.z, -qd.w);
+  qPrev.copy(q);
+  const wx = qd.x * 2 / dt, wz = (qd.z + qd.y * .5) * 2 / dt, g = S.ears / 100;
+  for (const e of ears) {
+    for (let n = 0; n < 4; n++) {
+      const h = dt / 4;
+      e.vx += ((clamp(wx * .09, -.5, .5) - e.x) * 130 - e.vx * 11) * h; e.x += e.vx * h;
+      e.vz += ((clamp(wz * .09, -.5, .5) - e.z) * 130 - e.vz * 11) * h; e.z += e.vz * h;
+    }
+    // The avatar faces the other way from the tracker's head, so both turns keep their sign after its half turn.
+    e.o.rotation.x = clamp(e.x, -.6, .6) * g * e.k; e.o.rotation.z = clamp(e.z, -.6, .6) * g * e.k;
+  }
+}
+function place() {
+  const k = 95 * S.size / 100;
+  fit.scale.setScalar(k); fit.rotation.set(S.tip * Math.PI / 180, Math.PI, 0, 'YXZ');
+  const c = eyeMid.clone().multiplyScalar(k).applyEuler(fit.rotation);
+  fit.position.set(-c.x, 2.6 + S.up - c.y, 0.5 + S.fwd - c.z);
+}
+function sizeTo(W, H) {
+  if (bg.width === W && bg.height === H) return;
+  bg.width = W; bg.height = H; gl.setSize(W, H, false); cam.aspect = W / H; cam.updateProjectionMatrix();
+}
+function renderHead(p, dt, on) {
+  pose.visible = !!(p && avatar && on);
+  if (p && avatar) {
+    pose.position.copy(p.p); pose.quaternion.copy(p.q); pose.scale.copy(p.s); place();
+    bounce(p.q, dt);
+    for (const m of morphs) for (const k in m.morphTargetDictionary) m.morphTargetInfluences[m.morphTargetDictionary[k]] = p.v[k] ?? 0;
+  }
+  hadPose = !!p;
+  gl.render(scene, cam);
+}
+function draw(id, now) {
+  if (id !== run) return;
+  requestAnimationFrame(t => draw(id, t));
+  const want = gaps.length > 4 ? clamp([...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * .85)] + 10, 60, 450) : 200;
+  hold += (want - hold) * .03;
+  const until = performance.now() - (match ? hold : 0);
+  let f = null;
+  while (frames.length && frames[0].t <= until) { f?.bmp.close(); f = frames.shift(); }
+  if (!f) return;
+  const a = performance.now(), W = f.bmp.width, H = f.bmp.height;
+  sizeTo(W, H);
+  bctx.drawImage(f.bmp, 0, 0); f.bmp.close();
+  const p = poseAt(f.t), dt = clamp((f.t - lastT) / 1000, .008, .1); lastT = f.t;
+  renderHead(p, dt, avatarOn);
+  const b = performance.now();
+  draws.push(b - a); if (draws.length > 60) draws.shift();
+  shown.push(b); while (shown[0] < b - 2000) shown.shift();
+  if (now - uiAt > 300) {
+    uiAt = now;
+    $('fps').textContent = rate(shown) || '–'; $('trk').textContent = rate(tracked) || '–';
+    $('lag').textContent = match ? Math.round(hold) : 0; $('cost').textContent = median(draws).toFixed(0);
+    if (avatar && !calmNote && !coaching) say(p ? '' : 'No face found');
+  }
+}
+
+// ---------- face calibration ----------
+let coaching = false, takes = null, calmNote = 0;
+const STEPS = [
+  ['Relax your face and look at the camera', null],
+  ['Raise your eyebrows high', ['browInnerUp', 'browOuterUpLeft', 'browOuterUpRight']],
+  ['Look angry: pull your eyebrows down', ['browDownLeft', 'browDownRight']],
+  ['Close both eyes until the text changes', ['eyeBlinkLeft', 'eyeBlinkRight']],
+  ['Smile big', ['mouthSmileLeft', 'mouthSmileRight']],
+  ['Look sad: pull your mouth corners down', ['mouthFrownLeft', 'mouthFrownRight']],
+  ['Open your mouth wide', ['jawOpen']],
+  ['Pucker your lips, like a kiss', ['mouthPucker']],
+  ['Snarl: show your upper teeth', ['mouthUpperUpLeft', 'mouthUpperUpRight']]
+];
+const wait = ms => new Promise(r => setTimeout(r, ms));
+$('calib').onclick = async () => {
+  if (coaching) return;
+  if (!stream) await start('Front camera');
+  if (!stream) return;
+  coaching = true;
+  const id = run, got = {}, weak = []; let rest = null;
+  try {
+    for (const [i, [text, keys]] of STEPS.entries()) {
+      say(`${i + 1} of ${STEPS.length}: ${text}`);
+      await wait(1900);
+      takes = []; await wait(1800);
+      if (id !== run) return;
+      const seen = takes; takes = null;
+      if (seen.length < 4) { say('I lost your face, so nothing was changed. Try again in better light.'); await wait(2500); return; }
+      const pick = (k, q) => { const a = seen.map(s => s[k] ?? 0).sort((x, y) => x - y); return a[Math.floor((a.length - 1) * q)]; };
+      if (!keys) { rest = Object.fromEntries(Object.keys(seen[0]).map(k => [k, pick(k, .5)])); continue; }
+      let ok = false;
+      for (const k of keys) { const v = pick(k, .75); if (v - rest[k] >= .12) { got[k] = v; ok = true; } }
+      if (!ok) weak.push(text.split(':')[0].toLowerCase());
+    }
+    calm = rest; most = got; keepFace();
+    for (const k of ['brows', 'eyes', 'mouth']) { S[k] = 100; }
+    putSliders(); try { localStorage.setItem('head-sliders-2', JSON.stringify(S)); } catch {}
+    say('Done. The avatar now uses your own range.' + (weak.length ? ' Barely picked up: ' + weak.join('; ') + '.' : ''));
+    await wait(weak.length ? 5000 : 2500);
+  } finally { takes = null; coaching = false; }
+};
+
+// ---------- finished video ----------
+let job = null, clipFile = null, track = null, doneBlob = null, doneUrl = '', hqNote = '', MB = null;
+const hqSay = t => { $('hqmsg').textContent = t; };
+const left = s => s > 90 ? `about ${Math.round(s / 60)} min left` : `about ${Math.max(5, Math.round(s / 5) * 5)} s left`;
+const MAX = 60;
+
+async function openClip(file) {
+  MB ??= await import('./mediabunny.js');
+  const input = new MB.Input({ formats: MB.ALL_FORMATS, source: new MB.BlobSource(file) });
+  const v = await input.getPrimaryVideoTrack();
+  if (!v) throw new Error('this file has no video');
+  if (!await v.canDecode()) throw new Error('Chrome cannot read this clip’s format. Turn off HEVC (high efficiency) video in your camera settings and film again');
+  return { input, v, first: await v.getFirstTimestamp(), length: Math.min(MAX, await v.computeDuration() - await v.getFirstTimestamp()) };
+}
+
+// First pass: find the face in every frame.
+async function trackClip(file, me) {
+  const c = await openClip(file), w = await getWorker(), list = [], sm = document.createElement('canvas'), sx = sm.getContext('2d');
+  const t0 = performance.now(), id = run;
+  let last = -1, n = 0;
+  for await (const s of new MB.VideoSampleSink(c.v).samples(c.first, c.first + c.length)) {
+    try {
+      if (me.off) return null;
+      const t = s.timestamp - c.first;
+      if (last >= 0 && t - last < 1 / 31 - .004) continue;
+      last = t;
+      const k = Math.min(1, 640 / Math.max(s.displayWidth, s.displayHeight));
+      sm.width = Math.round(s.displayWidth * k); sm.height = Math.round(s.displayHeight * k);
+      s.draw(sx, 0, 0, sm.width, sm.height);
+      const bitmap = await createImageBitmap(sm);
+      const r = await new Promise((ok, no) => {
+        w.onmessage = ({ data }) => data.type === 'error' ? no(new Error(data.message)) : ok(data);
+        w.postMessage({ type: 'frame', id, sent: 0, bitmap, clip: n ? Math.max(1, Math.round(t * 1000)) : 0 }, [bitmap]);
+      });
+      if (r.matrix) {
+        const p = { t, ok: true, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3(), raw: Object.fromEntries(r.shapes) };
+        new THREE.Matrix4().fromArray(r.matrix).decompose(p.p, p.q, p.s);
+        list.push(p);
+      }
+      if (n++ % 8 === 0) {
+        sizeTo(sm.width, sm.height); bctx.drawImage(sm, 0, 0);
+        const spent = (performance.now() - t0) / 1000, f = t / c.length;
+        $('bar').value = f * .75;
+        hqSay('Step 1 of 2: following your face' + (f > .05 ? ', ' + left(spent / f * (1 - f)) + ' for this step' : '…'));
+      }
+    } finally { s.close(); }
+  }
+  c.input.dispose?.();
+  if (!list.length) throw new Error('no face was found in this clip');
+  return { list, frames: n, length: c.length, trackS: (performance.now() - t0) / 1000 };
+}
+
+// Uses the frames before and after each one, which live tracking cannot do. Blinks stay sharp.
+function steady(list) {
+  const near = (a, b) => a && b && Math.abs(a.t - b.t) < .08;
+  const out = list.map((c, i) => {
+    const a = list[i - 1], b = list[i + 1], v = shape(c.raw), p = { t: c.t, ok: true, p: c.p.clone(), q: c.q.clone(), s: c.s.clone(), v };
+    if (near(a, c) && near(b, c)) {
+      p.p.multiplyScalar(.5).addScaledVector(a.p, .25).addScaledVector(b.p, .25);
+      p.q.slerpQuaternions(a.q, b.q, .5).slerp(c.q, .5);
+      p.s.multiplyScalar(.5).addScaledVector(a.s, .25).addScaledVector(b.s, .25);
+      const va = shape(a.raw), vb = shape(b.raw);
+      for (const k in v) if (!k.startsWith('eyeBlink')) v[k] = v[k] * .5 + (va[k] ?? 0) * .25 + (vb[k] ?? 0) * .25;
+    }
+    return p;
+  });
+  return out;
+}
+// Short losses are bridged; after a second without a face the avatar is hidden.
+function clipPose(list, t) {
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (list[m].t <= t + 1e-4) lo = m + 1; else hi = m; }
+  const a = list[lo - 1], b = list[lo];
+  if (a && b) return b.t - a.t < 1 ? poseAt(t, [a, b]) : t - a.t < .3 ? a : b.t - t < .3 ? b : null;
+  const e = a || b;
+  return Math.abs(e.t - t) < .5 ? e : null;
+}
+
+// Second pass: draw the avatar on every frame and write the MP4 with the original sound.
+async function renderClip(file, me) {
+  const c = await openClip(file), t0 = performance.now(), poses = steady(track.list);
+  let W = await c.v.getDisplayWidth(), H = await c.v.getDisplayHeight();
+  const k = Math.min(1, 1920 / Math.max(W, H)); W = Math.round(W * k / 2) * 2; H = Math.round(H * k / 2) * 2;
+  const codec = await MB.getFirstEncodableVideoCodec(['avc', 'hevc', 'vp9', 'av1'], { width: W, height: H });
+  if (!codec) throw new Error('this browser cannot write video');
+  const mix = document.createElement('canvas'), mx = mix.getContext('2d', { alpha: false }); mix.width = W; mix.height = H;
+  sizeTo(W, H);
+  const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
+  const fps = (await c.v.computePacketStats(90)).averagePacketRate;
+  hadPose = false;
+  for (const e of ears) e.x = e.z = e.vx = e.vz = 0;
+  let prev = 0, n = 0;
+  const conv = await MB.Conversion.init({ input: c.input, output, tracks: 'primary', trim: { start: c.first, end: c.first + c.length },
+    video: { codec, quality: MB.QUALITY_HIGH, forceTranscode: true, allowTransformationMetadata: false, ...(fps > 33 ? { frameRate: 30 } : {}), processedWidth: W, processedHeight: H,
+      process: s => {
+        const t = s.timestamp, p = clipPose(poses, t);
+        s.draw(mx, 0, 0, W, H);
+        renderHead(p, clamp(t - prev, .008, .1), true); prev = t;
+        mx.drawImage(gl.domElement, 0, 0, W, H);
+        if (n++ % 10 === 0) bctx.drawImage(mix, 0, 0);
+        return mix;
+      } } });
+  if (!conv.isValid) throw new Error('this clip could not be converted: ' + conv.discardedTracks.map(d => d.reason).join(', '));
+  const mute = conv.discardedTracks.some(d => d.track.type === 'audio');
+  conv.onProgress = f => {
+    const spent = (performance.now() - t0) / 1000;
+    $('bar').value = .75 + f * .25;
+    hqSay('Step 2 of 2: adding the avatar' + (f > .1 ? ', ' + left(spent / f * (1 - f)) : '…'));
+  };
+  me.conv = conv;
+  await conv.execute();
+  c.input.dispose?.();
+  return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), W, H, codec, mute, frames: n, renderS: (performance.now() - t0) / 1000 };
+}
+
+async function makeVideo() {
+  if (job) return;
+  if (!avatar) { hqSay('Load the head file first.'); return; }
+  stop(); say(''); $('stage').className = '';
+  const me = job = { off: false }; let lock = null;
+  $('work').hidden = $('cancel').hidden = false; $('clipL').hidden = $('again').hidden = $('done').hidden = true; $('bar').value = 0;
+  $('gl').style.visibility = 'hidden';
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    hqSay('Opening the clip…');
+    if (!track) track = await trackClip(clipFile, me);
+    say('');
+    if (me.off || !track) throw new Error('off');
+    const r = await renderClip(clipFile, me);
+    doneBlob = r.blob;
+    if (doneUrl) URL.revokeObjectURL(doneUrl);
+    $('res').src = doneUrl = URL.createObjectURL(doneBlob); $('done').hidden = false;
+    hqNote = `Video: ${r.W} × ${r.H} ${r.codec}, ${track.length.toFixed(1)} s, face in ${track.list.length} of ${track.frames} frames, tracking ${track.trackS.toFixed(0)} s, rendering ${r.renderS.toFixed(0)} s, ${(doneBlob.size / 1e6).toFixed(1)} MB`;
+    hqSay(`Ready, ${(doneBlob.size / 1e6).toFixed(1)} MB.` + (r.mute ? ' The sound could not be carried over.' : '') + ' You can move the sliders and make it again without waiting for step 1.');
+  } catch (e) {
+    say('');
+    hqSay(me.off || e.message === 'off' ? 'Cancelled.' : 'Could not make the video: ' + (e.message || e) + '.');
+  } finally {
+    job = null; lock?.release?.().catch?.(() => {});
+    $('work').hidden = $('cancel').hidden = true; $('clipL').hidden = false; $('again').hidden = !track;
+  }
+}
+$('clip').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!avatar) { hqSay('Load the head file first.'); return; } clipFile = f; track = null; makeVideo(); };
+$('again').onclick = makeVideo;
+$('cancel').onclick = () => { if (job) { job.off = true; job.conv?.cancel(); hqSay('Cancelling…'); } };
+$('save').onclick = async () => {
+  hqSay('Saving…');
+  try {
+    const d = await window.claude?.use?.('downloads');
+    if (!d) {
+      const a = document.createElement('a'); a.href = doneUrl; a.download = 'avatar-video.mp4'; a.click();
+      hqSay('Saved to your Downloads folder.'); return;
+    }
+    await d.save({ filename: 'avatar-video.mp4', data: doneBlob });
+    hqSay('Saved. Look in your Downloads folder.');
+  } catch (e) { hqSay(e.code === 'declined' ? 'Not saved. Tap Save video to try again.' : 'Could not save: ' + (e.message || e.code)); }
+};
+
+// ---------- buttons ----------
+$('front').onclick = () => start('Front camera');
+$('back').onclick = () => start('Back camera');
+$('file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) start('Video file', f); };
+$('stop').onclick = () => { stop(); say('Stopped.'); };
+$('delay').onclick = () => { match = !match; $('delay').textContent = 'Match video to head: ' + (match ? 'on' : 'off'); };
+$('show').onclick = () => { avatarOn = !avatarOn; $('show').textContent = 'Avatar: ' + (avatarOn ? 'on' : 'off'); };
+$('calm').onclick = () => {
+  const ok = lastShapes && poses.at(-1)?.ok;
+  if (ok) { calm = { ...lastShapes }; keepFace(); }
+  say(ok ? 'Relaxed face saved.' : 'Start a camera and show your face first.');
+  clearTimeout(calmNote); calmNote = setTimeout(() => { calmNote = 0; if (ok) say(''); }, 1500);
+};
+$('copy').onclick = async () => {
+  const t = [`Source: ${source || 'none'}, ${bg.width} × ${bg.height}`, `Pictures/s: ${$('fps').textContent}, head updates/s: ${$('trk').textContent}, delay ms: ${$('lag').textContent}, draw ms: ${$('cost').textContent}`,
+    'Sliders: ' + Object.keys(SL).map(k => `${k} ${S[k]}`).join(', '), `Relaxed face set: ${calm ? 'yes' : 'no'}, calibrated: ${Object.entries(most).map(([k, v]) => k + ' ' + Math.round((calm?.[k] ?? 0) * 100) + '-' + Math.round(v * 100)).join(', ') || 'no'}`, ...(hqNote ? [hqNote] : []), navigator.userAgent].join('\n');
+  $('out').value = t; $('out').hidden = false;
+  try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { $('out').select(); $('copy').textContent = 'Select and copy below'; }
+  setTimeout(() => { $('copy').textContent = 'Copy results'; }, 2000);
+};
+document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Ready for offline use.'; navigator.storage?.persist?.(); })
+    .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
+}
+</script>
+</body>
+</html>
