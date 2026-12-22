@@ -11,6 +11,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
 import android.net.Uri
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -29,7 +30,7 @@ import kotlin.concurrent.thread
  * Writes one video with sound to the gallery. Pictures arrive on the drawing thread with the time the camera took them,
  * and sound carries the time the microphone heard it, on the same clock. So both stay together however long the drawing took.
  */
-class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val done: (Recorder, Uri?, String?) -> Unit) {
+class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val style: Int, private val front: Boolean, private val done: (Recorder, Uri?, String?) -> Unit) {
     private val video: MediaCodec = if (soft) try { MediaCodec.createByCodecName("c2.android.avc.encoder") } catch (_: Exception) { MediaCodec.createEncoderByType("video/avc") } else MediaCodec.createEncoderByType("video/avc")
     private val encoder = video.name
     @Volatile private var stopAt = 0L
@@ -39,9 +40,11 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     /** True when pictures were drawn but the encoder never returned any. */
     val silent get() = pictures > 5 && came[0] == 0
     /** What happened, for finding faults. */
-    fun note() = "$encoder, drawn $pictures, encoded ${came[0]} (${ends[0]}), sound ${came[1]} (${ends[1]}), file ${if (writing) "open" else "not started"}${problem?.let { ", $it" } ?: ""}"
+    fun note() = "$encoder, drawn $pictures, encoded ${came[0]} (${ends[0]}), sound ${came[1]} (${ends[1]}, ${arrayOf("camera", "clear voice", "natural")[style]}, $channels ch${if (aimed) ", aimed" else ""}), file ${if (writing) "open" else "not started"}${problem?.let { ", $it" } ?: ""}"
     private var audio: MediaCodec? = null
     private var mic: AudioRecord? = null
+    private var channels = 1
+    private var aimed = false
     private val uri: Uri
     private val file: android.os.ParcelFileDescriptor
     private val muxer: MediaMuxer
@@ -88,13 +91,19 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 
     @SuppressLint("MissingPermission")
     private fun openMic() {
-        val size = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        check(size > 0) { "no microphone" }
-        mic = AudioRecord(MediaRecorder.AudioSource.CAMCORDER, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size * 4, RATE))
-        check(mic!!.state == AudioRecord.STATE_INITIALIZED) { "the microphone is in use" }
+        val source = when (style) { 1 -> MediaRecorder.AudioSource.VOICE_COMMUNICATION; 2 -> MediaRecorder.AudioSource.MIC; else -> MediaRecorder.AudioSource.CAMCORDER }
+        // Two channels keep the phone's microphones apart; mixing them into one can sound hollow. Voice cleaning works on one channel.
+        for (n in if (style == 1) intArrayOf(1) else intArrayOf(2, 1)) {
+            val shape = if (n == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
+            val size = AudioRecord.getMinBufferSize(RATE, shape, AudioFormat.ENCODING_PCM_16BIT); if (size <= 0) continue
+            val m = try { AudioRecord(source, RATE, shape, AudioFormat.ENCODING_PCM_16BIT, maxOf(size * 4, RATE * n)) } catch (_: Exception) { continue }
+            if (m.state == AudioRecord.STATE_INITIALIZED) { mic = m; channels = n; break } else m.release()
+        }
+        checkNotNull(mic) { "the microphone is in use" }
+        aimed = mic!!.setPreferredMicrophoneDirection(if (front) MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER else MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER)
         audio = MediaCodec.createEncoderByType("audio/mp4a-latm").apply {
-            configure(MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, 1).apply {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, 160_000); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            configure(MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, channels).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, 128_000 * channels); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); start()
         }
         mic!!.startRecording()
@@ -144,14 +153,14 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             val i = codec.dequeueInputBuffer(10_000)
             if (i >= 0) {
                 val b = codec.getInputBuffer(i)!!; b.clear()
-                val n = mic.read(b, minOf(b.capacity(), 4096)); check(n >= 0) { "the microphone stopped" }
+                val bytes = mic.read(b, minOf(b.capacity(), 4096)); val n = bytes / channels; check(bytes >= 0) { "the microphone stopped" }
                 // When was the first of these samples heard?
                 val us = if (mic.getTimestamp(at, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) (at.nanoTime + (frames - at.framePosition) * 1_000_000_000L / RATE) / 1000
                     else SystemClock.elapsedRealtimeNanos() / 1000 - n / 2 * 1_000_000L / RATE
                 frames += n / 2
                 ended = stopping && (last < 0 || us > last || SystemClock.elapsedRealtime() - stopAt > 1500)
                 val t = maxOf(us, prev + 1); prev = t
-                codec.queueInputBuffer(i, 0, n, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                codec.queueInputBuffer(i, 0, bytes, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
             }
             drain(codec, 1, ended)
         }

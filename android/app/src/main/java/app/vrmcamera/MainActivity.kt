@@ -124,6 +124,8 @@ class MainActivity : ComponentActivity() {
         list.addView(row(calibrate, button("Set relaxed face") { relax() }))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
         watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
+        val kinds = arrayOf("Camera", "Clear voice", "Natural")
+        list.addView(button("Sound: ${kinds[prefs.getInt("sound", 0)]}") { val n = (prefs.getInt("sound", 0) + 1) % 3; prefs.edit().putInt("sound", n).apply(); it.text = "Sound: ${kinds[n]}" })
         list.addView(watch)
         for ((title, sliders) in Settings.groups) {
             val mine = ArrayList<() -> Unit>()
@@ -189,7 +191,7 @@ class MainActivity : ComponentActivity() {
         starting = true
         files.execute {
             try {
-                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false)) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
+                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 0), camera.front) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
                 runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
             } catch (e: Throwable) { runOnUiThread { starting = false; lastNote = "could not start, $e"; say("Could not start recording: ${e.message}", 5000) } }
         }
