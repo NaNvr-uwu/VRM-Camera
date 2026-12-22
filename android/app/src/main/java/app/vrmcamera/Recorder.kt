@@ -177,7 +177,8 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     }
 
     private fun close() {
-        var ok = writing && written[0] >= 0
+        var ok = writing && written[0] > 0
+        if (!ok && problem == null) problem = "it was too short"
         try { if (writing) muxer.stop() } catch (e: Throwable) { ok = false; problem = problem ?: e.message }
         for (c in arrayOf<() -> Unit>({ muxer.release() }, { file.close() }, { mic?.stop() }, { mic?.release() }, { audio?.stop() }, { audio?.release() }, { video.stop() }, { video.release() }, { surface?.release() })) try { c() } catch (_: Throwable) {}
         val r = context.contentResolver
