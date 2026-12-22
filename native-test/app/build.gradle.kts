@@ -12,7 +12,7 @@ android {
     compileSdk = 36
     defaultConfig {
         applicationId = "app.vrmcamera.speedtest"
-        minSdk = 26; targetSdk = 36
+        minSdk = 28; targetSdk = 36
         versionCode = 1; versionName = "1"
         ndk { abiFilters += "arm64-v8a" }
     }
