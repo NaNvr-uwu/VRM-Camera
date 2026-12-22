@@ -32,6 +32,10 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 input[type=range]{width:100%;accent-color:var(--hot);height:44px;margin:0}
 .set+.set{margin-top:22px}.head{display:flex;justify-content:space-between;align-items:center;gap:10px}
 #stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+#pin{display:grid;gap:10px}
+.pinned section:first-of-type{display:contents}
+.pinned #pin{position:sticky;top:0;z-index:5;background:var(--bg);padding-block:6px;gap:4px}
+.pinned #stage{min-height:0}.pinned #stage canvas{max-height:40vh}.pinned #stats b.n{font-size:22px}.pinned #stats span{font-size:13px}
 #stats span{display:block;font-size:14px;line-height:1.3;color:var(--dim)}b.n{display:block;font-size:34px;font-variant-numeric:tabular-nums}
 p{margin:0;color:var(--dim);max-width:65ch}
 @media(min-width:860px){main{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);align-items:start}}
@@ -42,7 +46,17 @@ p{margin:0;color:var(--dim);max-width:65ch}
 <section>
   <h1>Avatar head test</h1>
   <p id="off" role="status">Saving the app on this phone for offline use…</p>
+  <div id="pin">
   <div id="stage"><video id="vid" playsinline muted></video><canvas id="gl" width="2" height="2"></canvas><div id="msg" role="status">First load the head file, then start a camera. The video and the avatar stay on your device.</div></div>
+  <div id="stats">
+    <div><b class="n" id="fps">–</b><span>pictures per second</span></div>
+    <div><b class="n" id="trk">–</b><span>head updates per second</span></div>
+    <div><b class="n" id="lag">–</b><span>ms video delay</span></div>
+    <div><b class="n" id="cost">–</b><span>ms to draw</span></div>
+  </div>
+  </div>
+  <div class="row"><button id="copy">Copy results</button><button id="pinb">Pin preview: off</button></div>
+  <textarea id="out" hidden readonly rows="8" aria-label="Results" style="width:100%;font-size:16px"></textarea>
   <div class="row">
     <label class="b go" id="loadL">Load head file<input type="file" id="load"></label>
     <button id="front">Front camera</button>
@@ -74,15 +88,7 @@ p{margin:0;color:var(--dim);max-width:65ch}
     <div id="done" hidden><video id="res" controls playsinline></video><div class="row"><button class="go" id="save">Save video</button></div></div>
   </div>
   <div id="sliders"></div>
-  <div class="row"><button id="copy">Copy results</button></div>
-  <div id="stats">
-    <div><b class="n" id="fps">–</b><span>pictures per second</span></div>
-    <div><b class="n" id="trk">–</b><span>head updates per second</span></div>
-    <div><b class="n" id="lag">–</b><span>ms video delay</span></div>
-    <div><b class="n" id="cost">–</b><span>ms to draw</span></div>
-  </div>
   <p>Look straight ahead with a relaxed face and tap “Set relaxed face” so the avatar rests when you do.</p>
-  <textarea id="out" hidden readonly rows="8" aria-label="Results" style="width:100%;font-size:16px"></textarea>
 </section>
 </main>
 <script type="module">
@@ -99,8 +105,9 @@ let VW = 2, VH = 2;
 
 // ---------- sliders ----------
 const SL = { size: ['Size', 60, 160, 100], up: ['Up / down', -10, 10, 0], fwd: ['Forward / back', -10, 10, 0], tip: ['Nod angle', -30, 30, 0], brows: ['Brows', 0, 250, 130], eyes: ['Eyes', 0, 250, 110], mouth: ['Mouth', 0, 250, 130], ears: ['Ear bounce', 0, 300, 170],
-  match: ['Match room', 0, 100, 70], bright: ['Brightness', 50, 150, 100], warm: ['Warmth', -100, 100, 0], colour: ['Colour strength', 0, 150, 95], shade: ['Shading', 0, 100, 50], side: ['Light side', -100, 100, 0], shadow: ['Shadow on you', 0, 100, 45], soft: ['Soft edges', 0, 100, 30] };
-const SETS = [['Fit and expression', ['size', 'up', 'fwd', 'tip', 'brows', 'eyes', 'mouth', 'ears']], ['Light and blending', ['match', 'bright', 'warm', 'colour', 'shade', 'side', 'shadow', 'soft']]];
+  match: ['Match room', 0, 100, 70], bright: ['Brightness', 50, 150, 100], warm: ['Warmth', -100, 100, 0], colour: ['Colour strength', 0, 150, 95], shade: ['Shading', 0, 100, 50], side: ['Light side', -100, 100, 0], shadow: ['Shadow on you', 0, 100, 45], soft: ['Soft edges', 0, 100, 30],
+  flow: ['Quick to smooth', 0, 100, 60] };
+const SETS = [['Fit and expression', ['size', 'up', 'fwd', 'tip', 'brows', 'eyes', 'mouth', 'ears']], ['Light and blending', ['match', 'bright', 'warm', 'colour', 'shade', 'side', 'shadow', 'soft']], ['Live movement', ['flow']]];
 const S = {};
 try { Object.assign(S, JSON.parse(localStorage.getItem('head-sliders-2') || '{}')); } catch {}
 $('sliders').innerHTML = SETS.map(([title, keys], i) => `<div class="set"><div class="head"><h2>${title}</h2><button data-set="${i}">Reset</button></div>${keys.map(k => [k, SL[k]]).map(([k, [l, a, b]]) => `<label class="s"><span>${l}</span><input type="range" id="s-${k}" min="${a}" max="${b}" step="${k === 'up' || k === 'fwd' ? .5 : 1}"><output id="o-${k}"></output></label>`).join('')}</div>`).join('');
@@ -334,13 +341,14 @@ function listen(id, w) {
 }
 function capture(id, w) {
   let last = -1;
-  const grab = async () => {
+  const grab = async (at, meta) => {
     if (id !== run) return;
     next();
     const W = vid.videoWidth, H = vid.videoHeight;
     if (!W || vid.currentTime === last || frames.length > 20) return;
     last = vid.currentTime;
-    const t = performance.now(), track = !busy;
+    // The camera's own time is steadier than the moment the page hears about the picture.
+    const now = performance.now(), cap = meta?.captureTime, t = stream && cap > now - 250 && cap <= now ? cap : now, track = !busy;
     if (track) busy = true;
     const k = Math.min(1, 480 / Math.max(W, H));
     const small = track && createImageBitmap(vid, { resizeWidth: Math.round(W * k), resizeHeight: Math.round(H * k), resizeQuality: 'low' })
@@ -365,6 +373,31 @@ function poseAt(t, list = poses) {
   const f = clamp((t - a.t) / (b.t - a.t)), v = {};
   for (const k in b.v) v[k] = (a.v[k] ?? 0) + (b.v[k] - (a.v[k] ?? 0)) * f;
   return { p: P.lerpVectors(a.p, b.p, f), q: Q.slerpQuaternions(a.q, b.q, f), s: Z.lerpVectors(a.s, b.s, f), v };
+}
+// Live: a curve through the head positions. Each position gets one speed, fixed when first used, so there are no kinks.
+function speed(list, i) {
+  const c = list[i]; if (c.m) return c.m;
+  const ok = x => x?.ok && Math.abs(x.t - c.t) < 400 ? x : null, a = ok(list[i - 1]) || c, b = ok(list[i + 1]) || c, d = b.t - a.t;
+  const sa = a.q.dot(c.q) < 0 ? -1 : 1, sb = b.q.dot(c.q) < 0 ? -1 : 1, m = { p: new THREE.Vector3(), q: [0, 0, 0, 0] };
+  if (d > 0) { m.p.subVectors(b.p, a.p).divideScalar(d); const x = a.q.toArray(), y = b.q.toArray(); m.q = x.map((v, k) => (y[k] * sb - v * sa) / d); }
+  return c.m = m;
+}
+function livePose(list, t) {
+  let i = list.length - 1;
+  while (i >= 0 && list[i].t > t) i--;
+  const a = list[i], b = list[i + 1];
+  if (!a?.ok || (b && !b.ok)) return poseAt(t, list);
+  const m = speed(list, i);
+  if (!b) { // the next update is late: glide on briefly instead of freezing
+    const e = Math.min(t - a.t, 160), g = e * (1 - e / 400), q = a.q.toArray().map((v, k) => v + m.q[k] * g);
+    return { p: P.copy(a.p).addScaledVector(m.p, g), q: Q.fromArray(q).normalize(), s: a.s, v: a.v };
+  }
+  const n = speed(list, i + 1), d = b.t - a.t, f = clamp((t - a.t) / d), f2 = f * f, f3 = f2 * f;
+  const h0 = 2 * f3 - 3 * f2 + 1, h1 = (f3 - 2 * f2 + f) * d, h2 = 3 * f2 - 2 * f3, h3 = (f3 - f2) * d, v = {};
+  const sg = a.q.dot(b.q) < 0 ? -1 : 1, x = a.q.toArray(), y = b.q.toArray();
+  for (const k in b.v) v[k] = (a.v[k] ?? 0) + (b.v[k] - (a.v[k] ?? 0)) * f;
+  return { v, s: Z.lerpVectors(a.s, b.s, f), q: Q.fromArray(x.map((w, k) => w * h0 + m.q[k] * h1 + (y[k] * h2 + n.q[k] * h3) * sg)).normalize(),
+    p: P.copy(a.p).multiplyScalar(h0).addScaledVector(m.p, h1).addScaledVector(b.p, h2).addScaledVector(n.p, h3) };
 }
 function bounce(q, dt) {
   if (!hadPose) { qPrev.copy(q); return; }
@@ -411,15 +444,16 @@ function renderHead(p, dt, on, picture) {
 function draw(id, now) {
   if (id !== run) return;
   requestAnimationFrame(t => draw(id, t));
-  const want = gaps.length > 4 ? clamp([...gaps].sort((a, b) => a - b)[Math.floor(gaps.length * .85)] + 10, 60, 300) : 200;
-  hold += (want - hold) * .03;
+  // Quick shows pictures before every head update is in; smooth waits for nearly all of them.
+  const fl = S.flow / 100, want = gaps.length > 4 ? clamp([...gaps].sort((a, b) => a - b)[Math.floor((gaps.length - 1) * (.1 + .85 * fl))] * (.55 + .5 * fl) + 25 * fl, 40, 340) : 200;
+  if (Math.abs(want - hold) > 12) hold += (want - hold) * .02;
   const until = performance.now() - (match ? hold : 0);
   let f = null;
   while (frames.length && frames[0].t <= until) { f?.bmp.close(); f = frames.shift(); }
   if (!f) return;
   const a = performance.now(), W = f.bmp.width, H = f.bmp.height;
   sizeTo(W, H);
-  const p = poseAt(f.t), dt = clamp((f.t - lastT) / 1000, .008, .1); lastT = f.t;
+  const p = livePose(poses, f.t), dt = clamp((f.t - lastT) / 1000, .008, .1); lastT = f.t;
   renderHead(p, dt, avatarOn, f.bmp); f.bmp.close();
   const b = performance.now();
   draws.push(b - a); if (draws.length > 60) draws.shift();
@@ -721,9 +755,10 @@ $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { $('out').select(); $('copy').textContent = 'Select and copy below'; }
   setTimeout(() => { $('copy').textContent = 'Copy results'; }, 2000);
 };
+$('pinb').onclick = () => { const on = document.body.classList.toggle('pinned'); $('pinb').textContent = 'Pin preview: ' + (on ? 'on' : 'off'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 5. Ready for offline use.'; navigator.storage?.persist?.(); })
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 6. Ready for offline use.'; navigator.storage?.persist?.(); })
     .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
 }
 </script>

@@ -1,5 +1,5 @@
 // Keeps every file on the phone so the app opens without internet. Raise V with each release.
-const V = 'head-v5';
+const V = 'head-v6';
 // Big files that did not change are copied from the previous version instead of downloaded again.
 const SAME = /\.(wasm|bin|png)$|^three\/|^vision_|^mediabunny/;
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'tracker-worker.js', 'vision_bundle.js', 'vision_wasm_internal.js', 'vision_wasm_internal.wasm', 'face_landmarker.bin', 'mediabunny.js', 'three/three.module.min.js', 'three/three.core.min.js', 'three/GLTFLoader.js', 'three/BufferGeometryUtils.js'];
