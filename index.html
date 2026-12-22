@@ -505,7 +505,7 @@ async function openClip(file) {
   return { input, v, first: await v.getFirstTimestamp(), length: Math.min(MAX, await v.computeDuration() - await v.getFirstTimestamp()) };
 }
 
-// Finds the face in every frame. Two trackers take turns, and drawing starts while they are still working.
+// Finds the face in every frame. It times one tracker, then two taking turns, and keeps the faster way.
 class FaceTrack {
   list = []; until = -1; done = false; error = null; frames = 0; wakes = []; length = 0; seconds = 0; pending = [];
   tell() { for (const w of this.wakes.splice(0)) w(); }
@@ -529,12 +529,14 @@ async function trackClip(file, me, tr) {
     const c = await openClip(file); tr.length = c.length;
     if ((navigator.hardwareConcurrency || 4) >= 6 && (navigator.deviceMemory || 4) >= 4) { try { const w = await newWorker(); extra.push(w); crew.push(w); } catch {} }
     say('');
-    tr.crew = crew.length;
+    const TRY = 36, took = [0, 0]; let use = 1, mark = 0;
+    tr.cost = { read: 0, shrink: 0, track: 0 };
     const ends = crew.map(() => Promise.resolve()), starts = [];
     const sm = document.createElement('canvas'), sx = sm.getContext('2d');
-    let last = -1, n = 0;
+    let last = -1, n = 0, turn = 0, idle = performance.now();
+    mark = idle;
     for await (const s of new MB.VideoSampleSink(c.v).samples(c.first, c.first + c.length)) {
-      let bitmap, t;
+      let bitmap, t; const got = performance.now(); tr.cost.read += got - idle; idle = got;
       try {
         if (me.off || tr.error) break;
         t = s.timestamp - c.first;
@@ -545,7 +547,14 @@ async function trackClip(file, me, tr) {
         s.draw(sx, 0, 0, w, h);
         bitmap = await createImageBitmap(sm);
       } finally { s.close(); }
-      const i = n % crew.length, w = crew[i], no = n++;
+      const small = performance.now(); tr.cost.shrink += small - got;
+      if (crew.length > 1 && (n === TRY || n === TRY * 2)) {
+        await Promise.all(ends);
+        const now = performance.now(); took[n / TRY - 1] = now - mark; mark = now;
+        use = n === TRY ? 2 : took[1] < took[0] * .95 ? 2 : 1;
+        if (n === TRY * 2) tr.trial = took.map(x => Math.round(x / TRY));
+      }
+      const i = turn++ % use, w = crew[i], no = n++;
       await ends[i];
       starts[i] ??= t;
       ends[i] = new Promise((ok, bad) => {
@@ -553,8 +562,14 @@ async function trackClip(file, me, tr) {
         w.postMessage({ type: 'frame', id: 0, sent: 0, bitmap, clip: t === starts[i] ? 0 : Math.max(1, Math.round((t - starts[i]) * 1000)), wantLight: no % 6 < 2 }, [bitmap]);
       });
       ends[i].catch(e => { tr.error ??= e; tr.tell(); });
+      if (use === 1) await ends[0].catch(() => {});
+      idle = performance.now(); tr.cost.track += idle - small;
+      if (no % 10 === 0) {
+        const f = t / c.length, spent = (idle - t0) / 1000;
+        $('bar').value = f * .6; hqSay('Step 1 of 2: following your face' + (f > .2 ? ', ' + left(spent / f * (1 - f)) + ' for this step' : '…'));
+      }
     }
-    await Promise.all(ends);
+    await Promise.all(ends); tr.crew = use;
     c.input.dispose?.();
     if (me.off) throw new Error('off');
     if (!tr.list.length) throw new Error('no face was found in this clip');
@@ -620,8 +635,8 @@ async function renderClip(file, me, tr) {
   const mute = conv.discardedTracks.some(d => d.track.type === 'audio');
   conv.onProgress = f => {
     const spent = (performance.now() - t0) / 1000;
-    $('bar').value = f;
-    hqSay('Making the video' + (f > .08 ? ', ' + left(spent / f * (1 - f)) : '…'));
+    $('bar').value = .6 + f * .4;
+    hqSay('Step 2 of 2: adding the avatar' + (f > .08 ? ', ' + left(spent / f * (1 - f)) : '…'));
   };
   me.conv = conv;
   await conv.execute();
@@ -643,7 +658,8 @@ async function makeVideo() {
     if (me.off) throw new Error('off');
     stage = 'making the video';
     const t0 = performance.now();
-    if (!track) { tr = new FaceTrack(); working = trackClip(clipCopy, me, tr); } else tr = track;
+    if (!track) { tr = new FaceTrack(); working = trackClip(clipCopy, me, tr); await working; if (tr.error) throw tr.error; } else tr = track;
+    const t1 = performance.now();
     const r = await renderClip(clipCopy, me, tr);
     await working;
     if (tr.error) throw tr.error;
@@ -652,7 +668,10 @@ async function makeVideo() {
     doneBlob = r.blob;
     if (doneUrl) URL.revokeObjectURL(doneUrl);
     $('res').src = doneUrl = URL.createObjectURL(doneBlob); $('done').hidden = false;
-    hqNote = `Video: ${r.W} × ${r.H} ${r.codec}, ${track.length.toFixed(1)} s, face in ${track.list.length} of ${track.frames} frames, total ${total.toFixed(0)} s${working ? `, tracking ${track.seconds.toFixed(0)} s with ${track.crew}` : ', tracking reused'}, waiting ${r.waited.toFixed(0)} s, drawing ${r.drew.toFixed(0)} s, ${(doneBlob.size / 1e6).toFixed(1)} MB`;
+    const sec = x => Math.round(x / 1000) + ' s', k = track.cost;
+    hqNote = `Video: ${r.W} × ${r.H} ${r.codec}, ${track.length.toFixed(1)} s, face in ${track.list.length} of ${track.frames} frames, ${(doneBlob.size / 1e6).toFixed(1)} MB, total ${total.toFixed(0)} s. `
+      + `Tracking ${working ? track.seconds.toFixed(0) + ' s' : 'reused'} with ${track.crew} (read ${sec(k.read)}, shrink ${sec(k.shrink)}, track ${sec(k.track)}${track.trial ? `, ms per frame one/two trackers ${track.trial.join('/')}` : ''}). `
+      + `Adding avatar ${sec(performance.now() - t1)} (drawing ${r.drew.toFixed(0)} s, rest is reading and writing video)`;
     hqSay(`Ready, ${(doneBlob.size / 1e6).toFixed(1)} MB.` + (r.mute ? ' The sound could not be carried over.' : '') + ' You can move the sliders and make it again, which is faster.');
   } catch (e) {
     if (tr?.error) e = tr.error;
@@ -704,7 +723,7 @@ $('copy').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 4. Ready for offline use.'; navigator.storage?.persist?.(); })
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 5. Ready for offline use.'; navigator.storage?.persist?.(); })
     .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
 }
 </script>
