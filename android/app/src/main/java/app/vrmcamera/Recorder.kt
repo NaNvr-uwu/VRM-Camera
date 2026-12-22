@@ -101,9 +101,10 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             val e = egl ?: open(d, c).also { egl = it }
             check(EGL14.eglMakeCurrent(d, e, e, c)) { "drawing the video failed (${EGL14.eglGetError()})" }
             draw()
-            if (first < 0) first = us
+            // The very first picture can take the encoder a moment, so the clock starts with the second one.
+            if (pictures == 1) first = us - 33_333
             last = us
-            EGLExt.eglPresentationTimeANDROID(d, e, (us - first) * 1000)
+            EGLExt.eglPresentationTimeANDROID(d, e, if (pictures == 0) 0 else (us - first) * 1000)
             val t = System.nanoTime()
             check(EGL14.eglSwapBuffers(d, e)) { "drawing the video failed (${EGL14.eglGetError()})" }
             pictures++; waited += (System.nanoTime() - t) / 1_000_000
