@@ -12,3 +12,8 @@ from PIL import ImageStat
 for k in (0, len(f) // 2, len(f) - 1):
     st = ImageStat.Stat(f[k].to_image().convert('L')); print('PICTURE', k, 'brightness', round(st.mean[0]), 'contrast', round(st.stddev[0]))
     if st.mean[0] < 12 or st.stddev[0] < 4: sys.exit('THE VIDEO IS BLACK OR EMPTY')
+# How much fine detail each part of the video has: blurred pictures have almost none.
+import numpy as np
+def fine(k): g = np.asarray(f[k].to_image().convert('L'), float); return round(float(np.abs(np.diff(g, axis=1)).mean()), 2)
+print('DETAIL', [fine(k) for k in range(0, len(f), max(1, len(f) // 18))])
+if len(sys.argv) > 3: f[int(sys.argv[3])].to_image().save(sys.argv[2])

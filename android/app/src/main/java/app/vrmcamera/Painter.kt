@@ -90,11 +90,13 @@ class Painter {
     }
 
     /** Puts picture and avatar together on the current surface, which is the screen or a video. */
-    fun blend(head: FloatArray?, turn: Int, mirror: Boolean, x: Int, y: Int, tw: Int, th: Int, plain: Boolean = false) {
+    fun blend(head: FloatArray?, turn: Int, mirror: Boolean, x: Int, y: Int, tw: Int, th: Int, plain: Boolean = false, hide: Boolean = false) {
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0)
         G.glViewport(x, y, tw, th); G.glUseProgram(mixP)
         fun u(n: String) = G.glGetUniformLocation(mixP, n)
         G.glActiveTexture(G.GL_TEXTURE0); G.glBindTexture(G.GL_TEXTURE_2D, film); G.glUniform1i(u("film"), 0)
+        if (hide) G.glGenerateMipmap(G.GL_TEXTURE_2D)
+        G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, if (hide) G.GL_LINEAR_MIPMAP_LINEAR else G.GL_LINEAR); G.glUniform1f(u("hide"), if (hide) 1f else 0f)
         G.glActiveTexture(G.GL_TEXTURE1); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glUniform1i(u("layer"), 1); G.glActiveTexture(G.GL_TEXTURE0)
         val (tx, ty) = Shaders.turn(turn); G.glUniform3fv(u("turnX"), 1, tx, 0); G.glUniform3fv(u("turnY"), 1, ty, 0)
         G.glUniform1f(u("mirror"), if (mirror) 1f else 0f); G.glUniform2f(u("px"), 1f / w, 1f / h)

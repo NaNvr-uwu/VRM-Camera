@@ -33,6 +33,7 @@ class Frame(val picture: Bitmap, val turn: Int, val mirror: Boolean, val taken: 
     var light: Light? = null
     var ready = 0L
     var tracking = 0f
+    var hide = false
     /** Width and height once upright. */
     val w get() = if (turn % 180 == 0) picture.width else picture.height
     val h get() = if (turn % 180 == 0) picture.height else picture.width
@@ -63,7 +64,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    fun start(useFront: Boolean) {
+    fun start(useFront: Boolean, large: Boolean) {
         front = useFront; val id = ++session
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -73,7 +74,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val choice = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val builder = ImageAnalysis.Builder().setResolutionSelector(ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+                        .setResolutionStrategy(ResolutionStrategy(if (large) Size(1920, 1080) else Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 // Keep 30 pictures a second in dim light where the camera offers it.
@@ -100,7 +101,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
             if (closed || queued.get() >= 3) { skipped++; return }
             var b = spare.poll()
             while (b != null && (b.width != it.width || b.height != it.height)) { b.recycle(); made--; b = spare.poll() }
-            if (b == null) { if (made >= 16) { skipped++; return }; b = Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888); made++ }
+            if (b == null) { if (made >= if (it.width * it.height > 1_500_000) 11 else 16) { skipped++; return }; b = Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888); made++ }
             val plane = it.planes[0]; val row = it.width * 4
             if (plane.rowStride == row) { plane.buffer.rewind(); b!!.copyPixelsFromBuffer(plane.buffer) }
             else {

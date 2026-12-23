@@ -11,16 +11,15 @@ i=Image.open('/tmp/s.png').convert('RGB'); i.thumbnail((360,800)); i.save('/tmp/
 adb shell am start -W -n $A/.MainActivity; sleep 12; shot A
 adb shell am force-stop $A; adb push /tmp/head.glb $D/head.glb
 adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 15; shot B
-adb shell input keyevent HOME; sleep 2; adb shell am start -W -n $A/.MainActivity; sleep 6; shot C
 # record six seconds, then look at the finished file
-adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ei record 16; sleep 18; shot D; sleep 17
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez hd true --ei record 16; sleep 10; shot C; sleep 11; shot D; sleep 17
 adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/v.mp4
 python3 tools/check_video.py /tmp/v.mp4 /tmp/v.png; adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot E; unset -f adb
 echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # the avatar on a clip of a real face that is stored sideways, as phones do
 timeout 150 pip install -q scikit-image imageio-ffmpeg; python3 tools/make_test_clip.py /tmp/clip.mp4; adb push /tmp/clip.mp4 $D/clip.mp4
-adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez clip true; sleep 24; shot F; sleep 45; shot G
+adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez auto true --ez hd false --ez clip true; sleep 4; shot F; sleep 85; shot G
 echo "CLIP $(adb logcat -d -s AVATAR | tail -1 | grep -o 'last .*')"
-F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png
+F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png 85
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

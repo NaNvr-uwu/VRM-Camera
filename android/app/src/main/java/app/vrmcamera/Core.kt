@@ -338,6 +338,12 @@ class Track {
         for ((k, x) in v.entries.toList()) if (!k.startsWith("eyeBlink")) v[k] = x * .5f + (va[k] ?: 0f) * .25f + (vb[k] ?: 0f) * .25f // blinks stay sharp
         return Pose(tidy(FloatArray(16) { c.head[it] * .5f + a.head[it] * .25f + b.head[it] * .25f }), v)
     }
+    /** True where the face is really gone, not just for a moment. */
+    fun lost(t: Long): Boolean {
+        val a = seen.lastOrNull { it.t <= t + 500 }; val b = seen.firstOrNull { it.t > t + 500 }
+        if (a != null && t - a.t < 2_000) return false
+        return if (a != null && b != null) b.t - a.t >= 1_000_000 else true
+    }
     fun at(t: Long): Pose? {
         var lo = 0; var hi = seen.size
         while (lo < hi) { val m = (lo + hi) / 2; if (seen[m].t <= t + 500) lo = m + 1 else hi = m }
@@ -391,10 +397,15 @@ void main(){ vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)
     const val MIX_F = """#version 300 es
 precision highp float;
 in vec2 u; out vec4 o;
-uniform sampler2D film, layer; uniform vec3 turnX, turnY; uniform vec2 px, mid; uniform float soft, shadow, head;
+uniform sampler2D film, layer; uniform vec3 turnX, turnY; uniform vec2 px, mid; uniform float soft, shadow, head, hide;
 void main(){
-  vec3 at = vec3(u.x, 1. - u.y, 1.);
-  vec3 v = texture(film, vec2(dot(turnX, at), dot(turnY, at))).rgb;
+  vec3 at = vec3(u.x, 1. - u.y, 1.); vec2 f = vec2(dot(turnX, at), dot(turnY, at));
+  vec3 v;
+  if (hide > .5) { // no face to cover: blur everything so strongly that nobody can be recognised
+    vec2 big = vec2(textureSize(film, 0)); float lod = log2(max(big.x, big.y) / 16.); vec2 s = exp2(lod) / big; v = vec3(0.);
+    for (int i = 0; i < 16; i++) v += textureLod(film, f + s * (vec2(i & 3, i >> 2) - 1.5) * .7, lod).rgb;
+    v /= 16.;
+  } else v = texture(film, f).rgb;
   vec4 a = textureLod(layer, u, 0.);
   float near = textureLod(layer, u, 3.).a;
   if (soft > 0. && near > .001 && near < .999) {

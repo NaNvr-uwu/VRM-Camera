@@ -32,6 +32,9 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     @Volatile private var still: Frame? = null
     @Volatile private var stillNew = false
     private var beat = 0
+    /** Blur the picture whenever there is no face to put the avatar on. */
+    @Volatile var hideLost = true
+    private var sure: Frame? = null // the last picture with a face
 
     init {
         setEGLContextClientVersion(3); setEGLConfigChooser(::choose); preserveEGLContextOnPause = true
@@ -99,10 +102,16 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             if (last?.mirror != f.mirror || (last !== f && s != null)) painter.look.forget()
             painter.look.learn(f.light, .3f)
             if (s == null) giveBack(f.picture)
+            // A face that is missing for a blink keeps its place; after that it counts as lost.
+            if (s == null) {
+                val k = sure
+                if (f.head != null) sure = f else if (k != null && k.mirror == f.mirror && f.taken - k.taken < 150_000_000L) { f.head = k.head; f.raw = k.raw }
+                f.hide = hideLost && f.head == null
+            }
             painter.head(f.head, Face.shape(f.raw ?: emptyMap()), dt, avatarOn)
             last = f
             if (s == null) {
-                recorder?.let { r -> r.picture(f.taken) { painter.blend(f.head, f.turn, false, 0, 0, r.w, r.h, easeOff) } }
+                recorder?.let { r -> r.picture(f.taken) { painter.blend(f.head, f.turn, false, 0, 0, r.w, r.h, easeOff, f.hide) } }
                 val now = SystemClock.elapsedRealtimeNanos()
                 synchronized(waiting) {
                     shown += now; while (shown.first() < now - 2_000_000_000L) shown.removeFirst()
@@ -112,12 +121,12 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         }
         val p = last
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); G.glViewport(0, 0, viewW, viewH); G.glClearColor(.04f, .03f, .03f, 1f); G.glClear(G.GL_COLOR_BUFFER_BIT)
-        if (p != null) { val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt(); painter.blend(p.head, p.turn, p.mirror, (viewW - w) / 2, (viewH - h) / 2, w, h, easeOff) }
+        if (p != null) { val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt(); painter.blend(p.head, p.turn, p.mirror, (viewW - w) / 2, (viewH - h) / 2, w, h, easeOff, p.hide) }
         if (f != null) drawing += ((System.nanoTime() - t0) / 1e6f - drawing) * .1f
     }
 
     fun stats(): Stats = synchronized(waiting) {
         fun rate(l: ArrayDeque<Long>) = if (l.size < 6 || SystemClock.elapsedRealtimeNanos() - l.last() > 1_000_000_000L) 0 else Math.round((l.size - 1) * 1e9f / (l.last() - l.first()))
-        Stats(rate(shown), rate(tracked), Math.round(delay), Math.round(tracking), drawing, painter.w, painter.h, last?.head != null)
+        Stats(rate(shown), rate(tracked), Math.round(delay), Math.round(tracking), drawing, painter.w, painter.h, last?.head != null && last?.hide != true)
     }
 }

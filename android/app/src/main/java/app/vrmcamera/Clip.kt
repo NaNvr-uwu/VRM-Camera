@@ -165,20 +165,22 @@ class Clip(private val context: Context, private val source: Uri) {
     }
 
     // ---------- step 2 ----------
-    fun make(avatar: Avatar, soft: Boolean, progress: (Float) -> Unit): Uri {
+    fun make(avatar: Avatar, soft: Boolean, hideLost: Boolean, progress: (Float) -> Unit): Uri {
         val began = SystemClock.elapsedRealtime(); val r = context.contentResolver
         val uri = r.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "Avatar_clip_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"); put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/AvatarCamera"); put(MediaStore.Video.Media.IS_PENDING, 1) }) ?: throw IllegalStateException("the gallery did not accept a new video")
         var ok = false
-        try { r.openFileDescriptor(uri, "rw")!!.use { write(it, avatar, soft, progress) }; r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null); ok = true }
+        try { r.openFileDescriptor(uri, "rw")!!.use { write(it, avatar, soft, hideLost, progress) }; r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null); ok = true }
         finally { if (!ok) r.delete(uri, null, null) }
         note = note.substringBefore(", making") + ", making ${"%.1f".format(Locale.US, (SystemClock.elapsedRealtime() - began) / 1000f)} s$soundNote"
         return uri
     }
     private var soundNote = ""
+    fun markStills(hideLost: Boolean) = stills.forEach { it.hide = hideLost && track.lost(it.taken / 1000) }
 
-    private fun write(file: android.os.ParcelFileDescriptor, avatar: Avatar, soft: Boolean, progress: (Float) -> Unit) {
+    private fun write(file: android.os.ParcelFileDescriptor, avatar: Avatar, soft: Boolean, hideLost: Boolean, progress: (Float) -> Unit) {
+        var hidden = 0
         val egl = Egl(); val painter = Painter(); var window: EGLSurface? = null; var codec: MediaCodec? = null; var into: Surface? = null
         val muxer = MediaMuxer(file.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4); val sound = Sound(muxer); var video = -1; var written = -1L; var open = false
         val info = MediaCodec.BufferInfo()
@@ -212,14 +214,15 @@ class Clip(private val context: Context, private val source: Uri) {
                 val at = t - first
                 painter.pictureTarget(filmW, filmH); copy(program, texture, fit, 0)
                 painter.size(outW, outH); painter.look.learn(track.light(at), if (n == 0) 1f else .05f)
-                val p = track.at(at); painter.head(p?.head, p?.shapes ?: emptyMap(), ((at - before) / 1e6f).coerceIn(.008f, .1f), true); before = at
-                painter.blend(p?.head, turn, false, 0, 0, outW, outH)
+                val hide = hideLost && track.lost(at); if (hide) hidden++
+                val p = if (hide) null else track.at(at); painter.head(p?.head, p?.shapes ?: emptyMap(), ((at - before) / 1e6f).coerceIn(.008f, .1f), true); before = at
+                painter.blend(p?.head, turn, false, 0, 0, outW, outH, false, hide)
                 EGLExt.eglPresentationTimeANDROID(egl.d, window, at * 1000); check(EGL14.eglSwapBuffers(egl.d, window)) { "drawing the video failed (${EGL14.eglGetError()})" }
                 drain(false); if (n++ % 6 == 0) progress((at.toFloat() / length).coerceIn(0f, 1f))
             }
             codec.signalEndOfInputStream(); drain(true)
             check(open && written > 0) { "the video encoder returned nothing" }
-            sound.until(written + 33_333); muxer.stop(); soundNote = sound.result()
+            sound.until(written + 33_333); muxer.stop(); soundNote = sound.result() + if (hidden > 0) ", $hidden pictures blurred" else ""
         } finally {
             try { codec?.stop() } catch (_: Exception) {}; codec?.release(); egl.close(window); into?.release(); sound.close(); try { muxer.release() } catch (_: Exception) {}
         }
