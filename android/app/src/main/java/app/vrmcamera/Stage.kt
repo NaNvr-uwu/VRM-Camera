@@ -10,7 +10,11 @@ import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.tan
 
 class Stats(val shown: Int, val tracked: Int, val delay: Int, val tracking: Int, val draw: Float, val w: Int, val h: Int, val face: Boolean)
 
@@ -121,7 +125,13 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         }
         val p = last
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); G.glViewport(0, 0, viewW, viewH); G.glClearColor(.04f, .03f, .03f, 1f); G.glClear(G.GL_COLOR_BUFFER_BIT)
-        if (p != null) { val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt(); painter.blend(if (p.hide) null else p.head, p.turn, p.mirror, (viewW - w) / 2, (viewH - h) / 2, w, h, easeOff, p.hide) }
+        if (p != null) {
+            val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt()
+            // Upright pictures start right below the clock and run down behind the buttons; wide ones sit in the middle of the free space.
+            val top = if (h > viewH * .6f) min(topEdge, viewH - h) else max(0, (viewH - floor - h) / 2 + topEdge / 2)
+            rise(p, top, w, h, s != null)
+            painter.blend(if (p.hide) null else p.head, p.turn, p.mirror, (viewW - w) / 2, viewH - h - top + lift.toInt(), w, h, easeOff, p.hide)
+        }
         if (f != null) drawing += ((System.nanoTime() - t0) / 1e6f - drawing) * .1f
     }
 
@@ -132,6 +142,23 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         val x = f.raw?.get("lipGap") ?: return 0f
         gaps += f.taken to x; while (gaps.first().first < f.taken - 400_000_000L || gaps.first().first > f.taken) gaps.removeFirst()
         return Swing.of(x, gaps.minOf { it.second }, gaps.maxOf { it.second })
+    }
+
+    /** Height of the status bar and of the buttons at the bottom, in pixels. */
+    @Volatile var topEdge = 0
+    @Volatile var floor = 0
+    /** Where an open panel begins, counted from the top; 0 when there is none. */
+    @Volatile var cover = 0
+    private var lift = 0f; private var aim = 0f
+    /** Moves the picture up just enough to keep the chin above an open panel. Small head movements do not move it again. */
+    private fun rise(p: Frame, top: Int, w: Int, h: Int, now: Boolean) {
+        val m = p.head; val c = cover
+        if (c == 0) aim = 0f else if (m != null && !p.hide) {
+            val q = M4.point(M4.perspective(FOV, w / h.toFloat(), 1f, 1000f), m[12], m[13], m[14])
+            val chin = top + (.5f - q[1] / q[3] * .5f) * h + 13f * Settings["size"] / 100 / max(10f, -m[14]) / (2 * tan(FOV * PI / 360)).toFloat() * h
+            val need = (chin - c + h * .015f).coerceIn(0f, h * .32f); if (abs(need - aim) > h * .05f || aim == 0f) aim = need
+        }
+        lift = if (now || abs(aim - lift) < 1) aim else lift + (aim - lift) * .22f
     }
 
     private var openAt = 0L; private var openBy = 0f

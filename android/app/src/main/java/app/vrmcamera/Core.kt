@@ -104,6 +104,7 @@ object Settings {
     private val now = ConcurrentHashMap<String, Float>()
     init { for ((_, g) in groups) for (s in g) now[s.key] = s.normal }
     operator fun get(k: String) = now.getValue(k)
+    fun find(k: String) = groups.firstNotNullOf { g -> g.second.find { it.key == k } }
     operator fun set(k: String, v: Float) { now[k] = v }
 }
 

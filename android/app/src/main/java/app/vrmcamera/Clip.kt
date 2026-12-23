@@ -36,6 +36,29 @@ import kotlin.math.min
 
 class Cancelled : Exception("cancelled")
 
+/** Drawing without a screen. */
+class Egl {
+    val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)!!
+    private val config: EGLConfig
+    val c: android.opengl.EGLContext
+    private val blank: EGLSurface
+    init {
+        val v = IntArray(2); check(EGL14.eglInitialize(d, v, 0, v, 1)) { "drawing is not available" }
+        val l = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
+        EGL14.eglChooseConfig(d, intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT, 0x3142, 1, EGL14.EGL_NONE), 0, l, 0, 1, n, 0)
+        check(n[0] > 0) { "this phone cannot draw into videos" }; config = l[0]!!
+        c = EGL14.eglCreateContext(d, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+        blank = EGL14.eglCreatePbufferSurface(d, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+        use(blank)
+    }
+    fun use(s: EGLSurface = blank) = check(EGL14.eglMakeCurrent(d, s, s, c)) { "drawing failed (${EGL14.eglGetError()})" }
+    fun window(s: Surface): EGLSurface = EGL14.eglCreateWindowSurface(d, config, s, intArrayOf(EGL14.EGL_NONE), 0).also { check(it != null && it != EGL14.EGL_NO_SURFACE) { "the video could not be opened for drawing" } }
+    fun close(vararg s: EGLSurface?) {
+        EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        s.forEach { if (it != null) EGL14.eglDestroySurface(d, it) }; EGL14.eglDestroySurface(d, blank); EGL14.eglDestroyContext(d, c)
+    }
+}
+
 /** Puts the avatar on a video that already exists. First `study` finds the face, then `make` can run as often as wanted. */
 class Clip(private val context: Context, private val source: Uri) {
     private val track = Track()
@@ -46,29 +69,6 @@ class Clip(private val context: Context, private val source: Uri) {
     private val outW get() = if (turn % 180 == 0) filmW else filmH
     private val outH get() = if (turn % 180 == 0) filmH else filmW
     private var filmW = 0; private var filmH = 0
-
-    // ---------- drawing without a screen ----------
-    private class Egl {
-        val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)!!
-        private val config: EGLConfig
-        val c: android.opengl.EGLContext
-        private val blank: EGLSurface
-        init {
-            val v = IntArray(2); check(EGL14.eglInitialize(d, v, 0, v, 1)) { "drawing is not available" }
-            val l = arrayOfNulls<EGLConfig>(1); val n = IntArray(1)
-            EGL14.eglChooseConfig(d, intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT, 0x3142, 1, EGL14.EGL_NONE), 0, l, 0, 1, n, 0)
-            check(n[0] > 0) { "this phone cannot draw into videos" }; config = l[0]!!
-            c = EGL14.eglCreateContext(d, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
-            blank = EGL14.eglCreatePbufferSurface(d, config, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
-            use(blank)
-        }
-        fun use(s: EGLSurface = blank) = check(EGL14.eglMakeCurrent(d, s, s, c)) { "drawing failed (${EGL14.eglGetError()})" }
-        fun window(s: Surface): EGLSurface = EGL14.eglCreateWindowSurface(d, config, s, intArrayOf(EGL14.EGL_NONE), 0).also { check(it != null && it != EGL14.EGL_NO_SURFACE) { "the video could not be opened for drawing" } }
-        fun close(vararg s: EGLSurface?) {
-            EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            s.forEach { if (it != null) EGL14.eglDestroySurface(d, it) }; EGL14.eglDestroySurface(d, blank); EGL14.eglDestroyContext(d, c)
-        }
-    }
 
     /** Decodes the clip and calls `each` for every picture we keep, at most about 30 a second. */
     private fun decode(egl: Egl, each: (Long, FloatArray, Int) -> Unit) {

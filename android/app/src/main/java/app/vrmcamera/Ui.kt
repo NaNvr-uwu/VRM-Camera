@@ -1,0 +1,164 @@
+package app.vrmcamera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import java.io.File
+import kotlin.math.abs
+
+/** Colours, letters and drawn parts of the screen. */
+object Style {
+    val accent = Color.rgb(255, 122, 51); val strong = Color.rgb(201, 71, 12); val dark = Color.rgb(36, 19, 24); val page = Color.rgb(43, 29, 36); val skin = Color.rgb(231, 182, 140)
+    val glass = Color.argb(118, 24, 16, 20); val firm = Color.argb(189, 24, 16, 20)
+    private var file: File? = null
+    private val made = HashMap<Int, Typeface>()
+    fun letters(c: Context, weight: Int): Typeface = made.getOrPut(weight) {
+        try {
+            val f = file ?: File(c.cacheDir, "outfit.ttf").also { f -> c.resources.openRawResource(R.raw.outfit).use { i -> f.outputStream().use { i.copyTo(it) } }; file = f }
+            Typeface.Builder(f).setFontVariationSettings("'wght' $weight").build()!!
+        } catch (_: Throwable) { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    }
+    fun box(fill: Int, radius: Float, line: Int = 0, width: Int = 0): Drawable =
+        RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), GradientDrawable().apply { setColor(fill); cornerRadius = radius; if (width > 0) setStroke(width, line) }, GradientDrawable().apply { setColor(-1); cornerRadius = radius })
+}
+
+/** A line drawing on a 28 by 28 field. */
+class Icon(d: String, private val size: Int, private val solid: Boolean = false, width: Float = 1.9f) : Drawable() {
+    private val path: Path = androidx.core.graphics.PathParser.createPathFromPathData(d)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1; style = if (solid) Paint.Style.FILL else Paint.Style.STROKE; strokeWidth = width; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    override fun draw(c: Canvas) { val b = bounds; val k = minOf(b.width(), b.height()) / 28f; c.save(); c.translate(b.left + (b.width() - 28 * k) / 2, b.top + (b.height() - 28 * k) / 2); c.scale(k, k); c.drawPath(path, paint); c.restore() }
+    override fun getIntrinsicWidth() = size
+    override fun getIntrinsicHeight() = size
+    override fun setAlpha(a: Int) { paint.alpha = a; invalidateSelf() }
+    override fun setColorFilter(f: ColorFilter?) { paint.colorFilter = f }
+    override fun setTint(t: Int) { paint.color = t; invalidateSelf() }
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    companion object {
+        private fun o(x: Float, y: Float, r: Float) = "M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0z"
+        val FIT = "M3.5 19.5L19.5 3.5L24.5 8.5L8.5 24.5zM8 15L10.5 17.5M11.5 11.5L13.2 13.2M15 8L17.5 10.5"
+        val FACE = o(14f, 14f, 10.5f) + "M9 16.5C11.3 20.5 16.7 20.5 19 16.5M10.3 10.5V11.1M17.7 10.5V11.1"
+        val LIGHT = o(14f, 14f, 5f) + "M14 2.5V5.5M14 22.5V25.5M2.5 14H5.5M22.5 14H25.5M5.9 5.9L8 8M20 20L22.1 22.1M5.9 22.1L8 20M20 8L22.1 5.9"
+        val TIMER = o(13f, 16f, 9f) + "M13 11V16M10.5 3.5H15.5M21 6.5L23 8.500"
+        val SET = o(14f, 14f, 3.7f) + "M12 3l-.6 3l-2.1 .9l-2.6 -1.7l-2.8 2.8l1.7 2.6l-.9 2.1l-3 .6v2l3 .6l.9 2.1l-1.7 2.6l2.8 2.8l2.6 -1.7l2.1 .9l.6 3h4l.6 -3l2.1 -.9l2.6 1.7l2.8 -2.8l-1.7 -2.6l.9 -2.1l3 -.6v-2l-3 -.6l-.9 -2.1l1.7 -2.6l-2.8 -2.8l-2.6 1.7l-2.1 -.9l-.6 -3z"
+        const val FLIP = "M4.5 12A10 10 0 0 1 22 8L24 10.5M24 4.5V10.5H18M23.5 16A10 10 0 0 1 6 20L4 17.5M4 23.5V17.5H10"
+        const val CLOSE = "M7 7L21 21M21 7L7 21"
+        const val RESET = "M6 8.5A10 10 0 1 1 4 14M5.5 3.5V9H11"
+        const val SWAP = "M5 10H22M17 5L22 10L17 15M23 19H6M11 14L6 19L11 24"
+        const val PLAY = "M10 6.5V21.5L22 14z"
+        const val PLUS = "M14 5V23M5 14H23"
+    }
+}
+
+/** The big round button: record, stop, or cancel the countdown. */
+class RecordButton(c: Context) : View(c) {
+    var running = false; set(v) { field = v; invalidate() }
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    init { isClickable = true; isFocusable = true }
+    override fun onDraw(c: Canvas) {
+        val u = width / 78f; val m = width / 2f
+        p.style = Paint.Style.FILL; p.color = Color.argb(60, 0, 0, 0); c.drawCircle(m, m, m - u, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 4 * u; p.color = -1; c.drawCircle(m, m, m - 2 * u, p)
+        p.style = Paint.Style.FILL; p.color = Color.rgb(238, 36, 52)
+        if (running) c.drawRoundRect(m - 16 * u, m - 16 * u, m + 16 * u, m + 16 * u, 8 * u, 8 * u, p) else c.drawCircle(m, m, 29 * u, p)
+    }
+    override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (!isEnabled) .45f else if (isPressed) .75f else 1f }
+    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** Round means avatar: a face in a ring. */
+class AvatarButton(c: Context, private val badge: Boolean) : View(c) {
+    var face: Bitmap? = null; set(v) { field = v; invalidate() }
+    var icon: Drawable? = null
+    var ring = badge; set(v) { field = v; invalidate() }
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG); private val clip = Path()
+    private val swap = Icon(Icon.SWAP, 0, width = 2.7f).apply { setTint(Style.dark) }
+    init { isClickable = true; isFocusable = true }
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density; val side = minOf(width, height).toFloat(); val m = side / 2; val x0 = (width - side) / 2; c.save(); c.translate(x0, 0f)
+        val b = face; p.style = Paint.Style.FILL
+        p.color = if (b != null && ring) Style.skin else Color.argb(if (b != null) 90 else 70, 255, 255, 255); c.drawCircle(m, m, m - d, p)
+        if (b != null) {
+            clip.reset(); clip.addCircle(m, m, m - 2.5f * d, Path.Direction.CW); c.save(); c.clipPath(clip)
+            val w = side * .86f; val h = w * b.height / b.width; p.color = -1; val y = if (b.height >= b.width * .97f) side * .93f - h else m - h / 2
+            c.drawBitmap(b, null, RectF(m - w / 2, y, m + w / 2, y + h), p); c.restore()
+        } else icon?.let { val s = (13 * d).toInt(); it.setBounds((m - s).toInt(), (m - s).toInt(), (m + s).toInt(), (m + s).toInt()); it.draw(c) }
+        if (ring) { p.style = Paint.Style.STROKE; p.strokeWidth = 3 * d; p.color = Style.accent; c.drawCircle(m, m, m - 1.5f * d, p); p.style = Paint.Style.FILL }
+        if (badge) { val r = 13 * d; val q = side - r + 0f; p.color = Style.accent; c.drawCircle(q, q, r, p); val s = 9 * d; swap.setBounds((q - s).toInt(), (q - s).toInt(), (q + s).toInt(), (q + s).toInt()); swap.draw(c) }
+        c.restore()
+    }
+    override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) .7f else 1f }
+    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** A stack means videos: clips lying on each other, with a play sign and the length of the newest. */
+class VideosButton(c: Context) : View(c) {
+    var picture: Bitmap? = null; var length = ""
+    fun show(b: Bitmap?, l: String) { picture = b; length = l; invalidate() }
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG); private val play = Icon(Icon.PLAY, 0, true)
+    init { isClickable = true; isFocusable = true }
+    override fun onDraw(c: Canvas) {
+        val d = resources.displayMetrics.density; val w = 58 * d; val h = 78 * d; val r = 10 * d
+        for (i in 2 downTo 0) {
+            val x = i * 5 * d + d; val y = (2 - i) * 5 * d + d; val b = RectF(x, y, x + w, y + h)
+            p.shader = null; p.style = Paint.Style.FILL; p.color = if (i == 0) Color.rgb(74, 52, 62) else Color.rgb(141, 106, 92); c.drawRoundRect(b, r, r, p)
+            val q = picture
+            if (i == 0 && q != null) {
+                val k = maxOf(w / q.width, h / q.height)
+                p.color = -1; p.shader = BitmapShader(q, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(Matrix().apply { setScale(k, k); postTranslate(x + (w - q.width * k) / 2, y + (h - q.height * k) / 2) }) }
+                c.drawRoundRect(b, r, r, p); p.shader = null
+            }
+            p.style = Paint.Style.STROKE; p.strokeWidth = 2 * d; p.color = if (i == 0) -1 else Color.argb(if (i == 1) 210 else 130, 255, 255, 255); c.drawRoundRect(b, r, r, p)
+        }
+        p.style = Paint.Style.FILL; p.color = Color.argb(158, 0, 0, 0); val m = d + w / 2; val n = 11 * d + h / 2; c.drawCircle(m, n, 13 * d, p); val s = 9 * d; play.setBounds((m - s).toInt(), (n - s).toInt(), (m + s).toInt(), (n + s).toInt()); play.draw(c)
+        if (length.isNotEmpty()) { p.color = -1; p.textSize = 13 * d; p.typeface = Style.letters(context, 600); p.textAlign = Paint.Align.RIGHT; p.setShadowLayer(3 * d, 0f, d, Color.BLACK); c.drawText(length, w - 3 * d, 11 * d + h - 6 * d, p); p.clearShadowLayer() }
+    }
+    override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) .7f else 1f }
+    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** A panel that can be pulled down to close it. */
+@SuppressLint("ViewConstructor")
+class Sheet(c: Context, private val limit: () -> Int, private val close: () -> Unit) : LinearLayout(c) {
+    private var x0 = 0f; private var y0 = 0f; private var pulling = false; private val slop = ViewConfiguration.get(c).scaledTouchSlop
+    var scroll: ScrollView? = null
+    private val grip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(140, 255, 255, 255) }
+    init { orientation = VERTICAL; isClickable = true; setWillNotDraw(false) }
+    override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(limit(), MeasureSpec.AT_MOST))
+    override fun onDraw(c: Canvas) { val d = resources.displayMetrics.density; c.drawRoundRect(width / 2f - 20 * d, 7 * d, width / 2f + 20 * d, 11 * d, 2 * d, 2 * d, grip) }
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; pulling = false }
+            MotionEvent.ACTION_MOVE -> { val dy = e.rawY - y0; if (dy > slop && dy > 1.5f * abs(e.rawX - x0) && scroll?.canScrollVertically(-1) != true) { pulling = true; return true } }
+        }
+        return false
+    }
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; pulling = false }
+            MotionEvent.ACTION_MOVE -> { if (!pulling && e.rawY - y0 > slop) pulling = true; if (pulling) translationY = maxOf(0f, e.rawY - y0) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val far = e.rawY - y0 > 60 * resources.displayMetrics.density && e.actionMasked == MotionEvent.ACTION_UP; if (pulling && far) close() else animate().translationY(0f).setDuration(120).start(); pulling = false }
+        }
+        return true
+    }
+}

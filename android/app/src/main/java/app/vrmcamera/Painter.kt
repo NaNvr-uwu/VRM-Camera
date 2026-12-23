@@ -91,6 +91,9 @@ class Painter {
         G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glGenerateMipmap(G.GL_TEXTURE_2D)
     }
 
+    /** The avatar's own layer as RGBA, bottom row first. */
+    fun readHead(b: java.nio.ByteBuffer) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glReadPixels(0, 0, w, h, G.GL_RGBA, G.GL_UNSIGNED_BYTE, b); b.position(0) }
+
     /** Puts picture and avatar together on the current surface, which is the screen or a video. */
     fun blend(head: FloatArray?, turn: Int, mirror: Boolean, x: Int, y: Int, tw: Int, th: Int, plain: Boolean = false, hide: Boolean = false) {
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0)
