@@ -116,7 +116,7 @@ class Habits {
     /** Learned [rest, full] for each score, with how sure we are from 0 to 1. */
     @Volatile var ranges: Map<String, FloatArray> = emptyMap(); private set
 
-    fun watch(raw: Map<String, Float>, head: FloatArray) {
+    @Synchronized fun watch(raw: Map<String, Float>, head: FloatArray) {
         // Only when facing the camera; turned faces give misleading scores.
         val k = sqrt(head[8] * head[8] + head[9] * head[9] + head[10] * head[10]); if (k <= 0f || head[10] / k < .88f) return
         for ((key, x) in raw) {
@@ -133,9 +133,9 @@ class Habits {
         val from = min(BINS - 1, ((rest + .07f) * BINS).toInt() + 1); var active = 0f; for (i in from until BINS) active += h[i]
         return floatArrayOf(rest / k, at(h, from, .95f) / k, all / (all + 400), active / (active + 150))
     }
-    fun forget() { seen.clear(); ranges = emptyMap(); n = 0 }
-    fun write() = seen.entries.joinToString(";") { (k, h) -> k + "=" + h.joinToString(",") { ((it * 10).toInt() / 10f).toString() } }
-    fun read(s: String) { try { for (e in s.split(";")) { val h = e.substringAfter("=").split(",").map { it.toFloat() }.toFloatArray(); if (h.size == BINS) seen[e.substringBefore("=")] = h }; ranges = seen.mapValues { (key, h) -> range(key, h) } } catch (_: Exception) { forget() } }
+    @Synchronized fun forget() { seen.clear(); ranges = emptyMap(); n = 0 }
+    @Synchronized fun write() = seen.entries.joinToString(";") { (k, h) -> k + "=" + h.joinToString(",") { ((it * 10).toInt() / 10f).toString() } }
+    @Synchronized fun read(s: String) { try { for (e in s.split(";")) { val h = e.substringAfter("=").split(",").map { it.toFloat() }.toFloatArray(); if (h.size == BINS) seen[e.substringBefore("=")] = h }; ranges = seen.mapValues { (key, h) -> range(key, h) } } catch (_: Exception) { forget() } }
     private companion object { const val BINS = 50; const val FADE = .9999f; const val LIP = 2.5f }
 }
 
@@ -200,7 +200,7 @@ object Face {
             habits.ranges[k]?.takeIf { learn }?.let { r ->
                 // Learning moves the range away from its starting point only as fast as there is proof, and only so far.
                 val usual = range[k.removeSuffix("Left").removeSuffix("Right")] ?: (.05f to .9f)
-                lo += ((r[0] + .03f).coerceIn(usual.first * .5f, usual.first + .3f) - lo) * r[2]
+                lo += ((r[0] + .03f).coerceIn(usual.first * .5f, usual.first + if (k.startsWith("browDown") || k.startsWith("eyeSquint")) .6f else .3f) - lo) * r[2]
                 hi += (r[1].coerceIn(usual.second * (help[k.removeSuffix("Left").removeSuffix("Right")] ?: .75f), usual.second * 1.25f) - hi) * r[3]
                 if (k.startsWith("eyeBlink")) hi = min(hi, .65f)
                 hi = max(hi, lo + .12f)
