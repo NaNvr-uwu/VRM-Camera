@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- screen ----------
-    private lateinit var top: LinearLayout
+    private lateinit var notes: LinearLayout
     private lateinit var clock: TextView
     private lateinit var big: TextView
     private lateinit var dock: LinearLayout
@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
         message = label("", 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(8), dp(16), dp(8)); background = Style.box(Style.firm, dp(20).toFloat()); visibility = View.GONE }
         metrics = label("", 12f).apply { typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; alpha = .9f; visibility = View.GONE }.shadowed()
         clock = label("", 16f, 600).apply { setPadding(dp(14), dp(6), dp(14), dp(6)); background = Style.box(Style.firm, dp(20).toFloat()); visibility = View.GONE }
-        top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(16), dp(6), dp(16), 0)
+        notes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(16), dp(6), dp(16), 0)
             for (v in arrayOf(metrics, clock, message)) addView(v, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) }) }
         big = label("", 130f, 700).shadowed().apply { gravity = Gravity.CENTER }
         shade = View(this).apply { background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.TRANSPARENT, Color.argb(150, 20, 10, 14), Color.argb(215, 20, 10, 14))) }
@@ -193,12 +193,12 @@ class MainActivity : ComponentActivity() {
         stage.contentDescription = "Camera picture"; stage.setOnClickListener { if (opened.isNotEmpty()) open("") }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(20, 10, 14)); clipChildren = false
             addView(stage, FrameLayout.LayoutParams(-1, -1)); addView(shade, FrameLayout.LayoutParams(-1, dp(330), Gravity.BOTTOM)); addView(big, FrameLayout.LayoutParams(-1, -1))
-            addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP)); addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)); addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            addView(notes, FrameLayout.LayoutParams(-1, -2, Gravity.TOP)); addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)); addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             addView(cancel, FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)); addView(page, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, i ->
             val b = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()); val keys = i.getInsets(WindowInsetsCompat.Type.ime()).bottom
             insetTop = b.top; insetBottom = b.bottom; stage.topEdge = b.top
-            top.setPadding(dp(16), b.top + dp(6), dp(16), 0); dock.setPadding(b.left, 0, b.right, b.bottom + dp(8)); page.setPadding(b.left, b.top, b.right, b.bottom)
+            notes.setPadding(dp(16), b.top + dp(6), dp(16), 0); dock.setPadding(b.left, 0, b.right, b.bottom + dp(8)); page.setPadding(b.left, b.top, b.right, b.bottom)
             sheet.layoutParams = (sheet.layoutParams as FrameLayout.LayoutParams).apply { setMargins(dp(8) + b.left, 0, dp(8) + b.right, b.bottom + dp(78)) }
             cancel.layoutParams = (cancel.layoutParams as FrameLayout.LayoutParams).apply { bottomMargin = b.bottom + dp(90) }
             sheet.post { sheet.translationY = if (keys > 0) -maxOf(0, keys - b.bottom - dp(70)).toFloat() else 0f } // typing a number keeps its field in sight
