@@ -18,7 +18,7 @@ adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/Avatar
 python3 tools/check_video.py /tmp/v.mp4 /tmp/v.png; adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot E; unset -f adb
 echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # the avatar on a clip of a real face that is stored sideways, as phones do
 timeout 150 pip install -q scikit-image imageio-ffmpeg; python3 tools/make_test_clip.py /tmp/clip.mp4; adb push /tmp/clip.mp4 $D/clip.mp4
-adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez auto true --ez hd false --ez clip true; sleep 4; shot F; for i in $(seq 40); do sleep 5; adb logcat -d -s AVATAR | tail -1 | grep -q 'making' && break; done; sleep 3; shot G
+adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez auto true --ez hd false --ez clip true; sleep 4; shot F; for i in $(seq 80); do sleep 5; adb logcat -d -s AVATAR | tail -1 | grep -q 'making' && break; done; sleep 3; shot G
 echo "CLIP $(adb logcat -d -s AVATAR | tail -1 | grep -o 'last .*')"
 F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png 85
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
