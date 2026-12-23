@@ -10,7 +10,7 @@ i=Image.open('/tmp/s.png').convert('RGB'); i.thumbnail((360,800)); i.save('/tmp/
 [print('SHOT$1',b[k:k+3000]) for k in range(0,len(b),3000)]"; }
 adb shell am start -W -n $A/.MainActivity; sleep 12; shot A
 adb shell am force-stop $A; adb push /tmp/head.glb $D/head.glb
-adb shell am start -W -n $A/.MainActivity --ez demo true --ez fine true --ez ear true; sleep 15; shot B
+adb shell am start -W -n $A/.MainActivity --ez demo true --ez ear true; sleep 15; shot B
 echo "EAR $(adb logcat -d -s AVATAR | tail -1 | grep -o 'ear .* last')"
 # record six seconds, then look at the finished file
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez hd true --ei wait 10 --ei record 14; sleep 13; shot C; sleep 14; shot D; sleep 17
@@ -22,5 +22,7 @@ adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActi
 echo "CLIP $(adb logcat -d -s AVATAR | tail -1 | grep -o 'last .*')"
 F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png 85
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
+# every panel of the new screen, and the list of videos
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 14; shot I; sleep 6; shot J; sleep 6; shot K; sleep 6; shot L; sleep 7; shot M
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }
