@@ -16,9 +16,11 @@ adb shell input keyevent HOME; sleep 2; adb shell am start -W -n $A/.MainActivit
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ei record 16; sleep 18; shot D; sleep 17
 adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/v.mp4
 python3 tools/check_video.py /tmp/v.mp4 /tmp/v.png; adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot E; unset -f adb
-echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # two avatars, each with its own size, that survive a restart; then back to the first one
-adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez twin true; sleep 14; shot F
-adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 11; shot G
-adb shell input tap 150 1608; sleep 6; shot H # "Avatar 1" on this phone's screen
+echo LOGSOUND; adb logcat -d -s AVATAR | tail -45 | cut -c20-; # the avatar on a clip of a real face that is stored sideways, as phones do
+timeout 150 pip install -q scikit-image imageio-ffmpeg; python3 tools/make_test_clip.py /tmp/clip.mp4; adb push /tmp/clip.mp4 $D/clip.mp4
+adb logcat -c; adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez clip true; sleep 24; shot F; sleep 45; shot G
+echo "CLIP $(adb logcat -d -s AVATAR | tail -1 | grep -o 'last .*')"
+F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png
+adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

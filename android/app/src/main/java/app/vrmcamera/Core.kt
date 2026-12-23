@@ -319,6 +319,52 @@ class Avatar(file: ByteArray) {
     }
 }
 
+/** Every face found in a clip. Unlike live, it can look ahead: it steadies the head and bridges short moments without a face. */
+class Track {
+    private class Seen(val t: Long, val head: FloatArray, val raw: Map<String, Float>)
+    class Pose(val head: FloatArray, val shapes: Map<String, Float>)
+    private val seen = ArrayList<Seen>()
+    private val lights = ArrayList<Pair<Long, Light>>()
+    val size get() = seen.size
+    /** Times are in microseconds and must rise. */
+    fun add(t: Long, head: FloatArray?, raw: Map<String, Float>?, light: Light?) { if (head != null && raw != null) seen += Seen(t, head, raw); if (light != null) lights += t to light }
+    fun raw(t: Long) = seen.minByOrNull { abs(it.t - t) }?.raw
+    fun light(t: Long) = (lights.lastOrNull { it.first <= t } ?: lights.firstOrNull())?.second
+
+    private fun steady(i: Int): Pose {
+        val c = seen[i]; val a = seen.getOrNull(i - 1); val b = seen.getOrNull(i + 1); val v = Face.shape(c.raw)
+        if (a == null || b == null || c.t - a.t > 80_000 || b.t - c.t > 80_000) return Pose(c.head, v)
+        val va = Face.shape(a.raw); val vb = Face.shape(b.raw)
+        for ((k, x) in v.entries.toList()) if (!k.startsWith("eyeBlink")) v[k] = x * .5f + (va[k] ?: 0f) * .25f + (vb[k] ?: 0f) * .25f // blinks stay sharp
+        return Pose(tidy(FloatArray(16) { c.head[it] * .5f + a.head[it] * .25f + b.head[it] * .25f }), v)
+    }
+    fun at(t: Long): Pose? {
+        var lo = 0; var hi = seen.size
+        while (lo < hi) { val m = (lo + hi) / 2; if (seen[m].t <= t + 500) lo = m + 1 else hi = m }
+        val a = seen.getOrNull(lo - 1); val b = seen.getOrNull(lo)
+        if (a != null && t - a.t < 2_000) return steady(lo - 1)
+        if (a != null && b != null) {
+            if (b.t - a.t < 1_000_000) {
+                val f = (t - a.t).toFloat() / (b.t - a.t); val x = steady(lo - 1); val y = steady(lo)
+                return Pose(tidy(FloatArray(16) { x.head[it] + (y.head[it] - x.head[it]) * f }), (x.shapes.keys + y.shapes.keys).associateWith { k -> (x.shapes[k] ?: 0f).let { s -> s + ((y.shapes[k] ?: 0f) - s) * f } })
+            }
+            return if (t - a.t < 300_000) steady(lo - 1) else if (b.t - t < 300_000) steady(lo) else null
+        }
+        return when { a != null && t - a.t < 500_000 -> steady(lo - 1); b != null && b.t - t < 500_000 -> steady(lo); else -> null }
+    }
+    /** Averaging bends the axes a little; this makes them square again. */
+    private fun tidy(m: FloatArray): FloatArray {
+        fun len(o: Int) = sqrt(m[o] * m[o] + m[o + 1] * m[o + 1] + m[o + 2] * m[o + 2])
+        val k = (len(0) + len(4) + len(8)) / 3
+        val l = len(0); for (i in 0..2) m[i] /= l
+        val d = m[0] * m[4] + m[1] * m[5] + m[2] * m[6]; for (i in 0..2) m[4 + i] -= m[i] * d
+        val n = len(4); for (i in 0..2) m[4 + i] /= n
+        m[8] = m[1] * m[6] - m[2] * m[5]; m[9] = m[2] * m[4] - m[0] * m[6]; m[10] = m[0] * m[5] - m[1] * m[4]
+        for (o in intArrayOf(0, 4, 8)) for (i in 0..2) m[o + i] *= k
+        return m
+    }
+}
+
 /** The tracker assumes a camera with this opening angle, so its matrix can be used as it is. */
 const val FOV = 63.0
 
@@ -368,6 +414,15 @@ void main(){
   }
   o = vec4(v * (1. - a.a) + a.rgb, 1.);
 }"""
+    const val COPY_V = """#version 300 es
+out vec2 q;
+void main(){ q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(q * 2. - 1., 0., 1.); }"""
+    /** From the video decoder to an ordinary picture whose first row is the top, turned if wanted. */
+    const val COPY_F = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+in vec2 q; out vec4 o; uniform samplerExternalOES clip; uniform mat4 fit; uniform vec3 turnX, turnY;
+void main(){ vec3 at = vec3(q, 1.); vec2 r = vec2(dot(turnX, at), dot(turnY, at)); o = vec4(texture(clip, (fit * vec4(r.x, 1. - r.y, 0., 1.)).xy).rgb, 1.); }"""
     /** For a picture that must be turned clockwise by this many degrees to stand upright. */
     fun turn(degrees: Int): Pair<FloatArray, FloatArray> = when ((degrees % 360 + 360) % 360) {
         90 -> floatArrayOf(0f, 1f, 0f) to floatArrayOf(-1f, 0f, 1f)

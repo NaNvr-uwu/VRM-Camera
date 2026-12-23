@@ -21,11 +21,6 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
-import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.core.Delegate
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
@@ -51,10 +46,8 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private val spare = ConcurrentLinkedQueue<Bitmap>()
     private var made = 0
     private var tight: ByteBuffer? = null
-    private var tracker: FaceLandmarker? = null
+    private var tracker: Follower? = null
     private var small: Bitmap? = null
-    private val tiny = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-    private val pixels = IntArray(48 * 48)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var stamp = 0L
     private var count = 0
@@ -67,11 +60,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     init { follower.execute { open() } }
 
-    private fun open() = try {
-        tracker = FaceLandmarker.createFromOptions(context, FaceLandmarker.FaceLandmarkerOptions.builder()
-            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").setDelegate(Delegate.CPU).build())
-            .setRunningMode(RunningMode.VIDEO).setNumFaces(1).setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true).build())
-    } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
+    private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun start(useFront: Boolean) {
@@ -98,6 +87,10 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         }, ContextCompat.getMainExecutor(context))
     }
 
+    fun stop() {
+        val id = ++session; val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({ if (id == session) try { future.get().unbindAll() } catch (_: Exception) {} }, ContextCompat.getMainExecutor(context))
+    }
     fun giveBack(b: Bitmap) { spare += b }
 
     private fun take(image: ImageProxy, mirror: Boolean) {
@@ -134,29 +127,11 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         }, paint)
         val t = System.nanoTime()
         stamp = maxOf(stamp + 1, f.taken / 1_000_000)
-        val r = tracker?.detectForVideo(BitmapImageBuilder(s).build(), stamp)
+        val r = tracker?.follow(s, stamp, count++ % 12 == 0)
         f.tracking = (System.nanoTime() - t) / 1e6f
-        val points = r?.faceLandmarks()?.firstOrNull()
-        r?.facialTransformationMatrixes()?.orElse(null)?.firstOrNull()?.let { f.head = M4.columns(it) }
-        r?.faceBlendshapes()?.orElse(null)?.firstOrNull()?.let { l -> f.raw = l.associate { it.categoryName() to it.score() } }
-        if (count++ % 12 == 0) f.light = light(s, points?.let { floatArrayOf(it[50].x(), it[50].y(), it[280].x(), it[280].y()) })
+        f.head = r?.head; f.raw = r?.raw; f.light = r?.light
         f.ready = SystemClock.elapsedRealtimeNanos()
         onFrame(f)
-    }
-
-    private fun light(s: Bitmap, cheeks: FloatArray?): Light {
-        Canvas(tiny).drawBitmap(s, null, android.graphics.Rect(0, 0, 48, 48), paint)
-        tiny.getPixels(pixels, 0, 48, 0, 0, 48, 48)
-        val c = FloatArray(3)
-        for (p in pixels) { c[0] += (p shr 16 and 255).toFloat(); c[1] += (p shr 8 and 255).toFloat(); c[2] += (p and 255).toFloat() }
-        fun at(fx: Float, fy: Float): Float {
-            val x = Math.round(fx * 48); val y = Math.round(fy * 48); var v = 0f; var n = 0
-            for (a in x - 1..x + 1) for (b in y - 1..y + 1) if (a in 0..47 && b in 0..47) { val p = pixels[b * 48 + a]; v += (p shr 16 and 255) * .3f + (p shr 8 and 255) * .59f + (p and 255) * .11f; n++ }
-            return if (n > 0) v / n else 0f
-        }
-        var side = 0f
-        if (cheeks != null) { val l = at(cheeks[0], cheeks[1]); val r = at(cheeks[2], cheeks[3]); if (l + r > 20) side = ((r - l) / (l + r) * 3).coerceIn(-1f, 1f); if (cheeks[2] < cheeks[0]) side = -side }
-        return Light(FloatArray(3) { c[it] / (48 * 48 * 255) }, side)
     }
 
     fun close() {

@@ -61,9 +61,10 @@ class MainActivity : ComponentActivity() {
     private val rows = ArrayList<Pair<Slider, () -> Unit>>()
 
     private val ask = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) camera.start(prefs.getBoolean("front", true)) else { problem = "The app needs the camera. Allow it in Android settings under Apps."; message.text = problem }
+        if (ok) { if (clip == null) camera.start(prefs.getBoolean("front", true)) } else { problem = "The app needs the camera. Allow it in Android settings under Apps."; message.text = problem }
     }
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> begin(ok) }
+    private val pickClip = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) openClip(uri) }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) load(uri) }
 
     override fun onCreate(state: Bundle?) {
@@ -79,15 +80,17 @@ class MainActivity : ComponentActivity() {
         setContentView(screen())
         loadSaved()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.start(prefs.getBoolean("front", true)) else ask.launch(Manifest.permission.CAMERA)
+        ViewCompat.setAccessibilityLiveRegion(message, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         tick()
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ begin(!intent.getBooleanExtra("mute", false)); main.postDelayed({ stop() }, n * 1000L) }, 8000) }
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
+        if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
     override fun onPause() { if (stage.recorder != null) stop(); stage.onPause(); super.onPause() }
-    override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); super.onDestroy() }
+    override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; clips.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
     private fun arrived(f: Frame) {
@@ -111,7 +114,7 @@ class MainActivity : ComponentActivity() {
     private fun screen(): View {
         message = label("", 16f).apply { gravity = Gravity.CENTER; setPadding(dp(16), dp(10), dp(16), dp(10)); setBackgroundColor(Color.argb(190, 11, 8, 7)); visibility = View.GONE }
         metrics = label("", 13f).apply { setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.argb(150, 11, 8, 7)) }
-        record = Button(this).apply { isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); minWidth = dp(150); setOnClickListener { if (stage.recorder != null) stop() else if (!starting && current == null) wantRecording() } }
+        record = Button(this).apply { isAllCaps = false; textSize = 17f; setTextColor(Color.WHITE); minWidth = dp(150); setOnClickListener { if (clip != null) clipButton() else if (stage.recorder != null) stop() else if (!starting && current == null) wantRecording() } }
         look(false)
         val top = FrameLayout(this).apply {
             addView(stage, FrameLayout.LayoutParams(-1, -1))
@@ -123,12 +126,21 @@ class MainActivity : ComponentActivity() {
         }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(24)) }
         calibrate = button("Calibrate my face") { coach() }
+        clipBar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(label("Your clip", 20f, true)); addView(label("Look through the pictures and set the sliders. The video gets exactly these settings.", 14f))
+            place = SeekBar(context).apply { contentDescription = "Moment in the clip"; progressTintList = android.content.res.ColorStateList.valueOf(accent); thumbTintList = progressTintList
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { clip?.stills?.getOrNull(p)?.let(stage::showStill) }
+                    override fun onStartTrackingTouch(b: SeekBar) {}; override fun onStopTrackingTouch(b: SeekBar) {} }) }
+            addView(place, LinearLayout.LayoutParams(-1, dp(48))); addView(row(button("Back to the camera") { closeClip() })) }
+        list.addView(clipBar)
+        clipOpen = button("Add avatar to a video") { if (avatars.isEmpty()) say("Add an avatar first.", 2000) else if (stage.recorder == null && !coaching) pickClip.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+        list.addView(clipOpen)
         chips = LinearLayout(this)
         manage = row(button("Rename") { rename() }, button("Remove") { remove() })
         list.addView(label("Avatars", 20f, true))
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
         list.addView(manage)
-        list.addView(row(button("Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); camera.start(f) }, button("Set relaxed face") { relax() }))
+        list.addView(row(button("Switch camera") { if (clip != null) return@button; val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); camera.start(f) }, button("Set relaxed face") { relax() }))
         list.addView(row(calibrate))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
         watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
@@ -169,8 +181,10 @@ class MainActivity : ComponentActivity() {
         val hot = Build.VERSION.SDK_INT >= 29 && getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
         stage.easeOff = hot
         val since = stage.recorder?.let { (SystemClock.elapsedRealtime() - it.startedAt) / 1000 }
+        metrics.visibility = if (clip != null) View.GONE else View.VISIBLE
         metrics.text = (since?.let { String.format(Locale.US, "REC %d:%02d   ", it / 60, it % 60) } ?: "") + (if (hot) "phone is hot   " else "") + "${s.shown} pictures/s   ${s.tracked} head updates/s   ${s.delay} ms delay   ${s.tracking} ms tracking"
         if (!coaching && SystemClock.uptimeMillis() > quietUntil) say(when {
+            clip != null -> ""
             problem.isNotEmpty() -> problem
             avatars.isEmpty() -> "Add your avatar's head file to start."
             s.shown == 0 -> "Starting the camera…"
@@ -191,7 +205,7 @@ class MainActivity : ComponentActivity() {
         main.postDelayed({ if (current === r) ended(r, null, "saving took too long") }, 12_000) // never leave the button stuck
     }
     private fun wantRecording() {
-        if (coaching) return
+        if (coaching || clip != null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin(true) else askMic.launch(Manifest.permission.RECORD_AUDIO)
     }
     private fun begin(sound: Boolean) {
@@ -221,6 +235,42 @@ class MainActivity : ComponentActivity() {
         if (uri != null) { lastVideo = uri; watch.visibility = View.VISIBLE }
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }
+
+    // ---------- finished clips ----------
+    private var clip: Clip? = null
+    private var working = false
+    private lateinit var clipBar: View
+    private lateinit var clipOpen: Button
+    private lateinit var place: SeekBar
+    private val clips = Executors.newSingleThreadExecutor()
+    private fun work(on: Boolean) {
+        working = on; panel.visibility = if (on) View.GONE else View.VISIBLE; record.isEnabled = true
+        if (clip == null) look(false) else { look(on); record.text = if (on) "Cancel" else "Save video" }
+    }
+    private fun left(began: Long, f: Float): String { val s = (SystemClock.elapsedRealtime() - began) / 1000f; return if (f < .08f || s < 2) "" else ", about ${maxOf(1, Math.round(s / f * (1 - f)))} s left" }
+    private fun openClip(uri: Uri) {
+        val c = Clip(applicationContext, uri); clip = c; camera.stop(); stage.forgetFrames(); problem = ""; work(true); say("Opening the clip…", 600_000)
+        val began = SystemClock.elapsedRealtime()
+        clips.execute {
+            try {
+                c.study(if (demo) { t -> Found(M4.move(M4.id(), 0f, 0f, -45f), mapOf("jawOpen" to .3f), null) } else null) { f -> runOnUiThread { if (clip === c && !c.cancel) say("Step 1 of 2: following your face, ${Math.round(f * 100)}%${left(began, f)}", 600_000) } }
+                runOnUiThread { if (clip === c) { work(false); clipBar.visibility = View.VISIBLE; clipOpen.visibility = View.GONE; place.max = c.stills.size - 1; place.progress = c.stills.size / 2; stage.showStill(c.stills[c.stills.size / 2]); lastNote = "clip ${c.note}"; say("Set the sliders, then tap Save video.", 2500)
+                    if (demo) main.postDelayed(::clipButton, 6000) } }
+            } catch (e: Throwable) { runOnUiThread { if (clip === c) { lastNote = "clip failed, $e"; closeClip(); say(if (e is Cancelled) "Cancelled." else "Could not use this clip: ${e.message}.", if (e is Cancelled) 1500 else 6000) } } }
+        }
+    }
+    private fun clipButton() {
+        val c = clip ?: return
+        if (working) { c.cancel = true; record.isEnabled = false; say("Cancelling…", 600_000); return }
+        c.cancel = false; work(true); say("Step 2 of 2: adding your avatar…", 600_000); val began = SystemClock.elapsedRealtime(); val id = active
+        clips.execute {
+            try {
+                val uri = c.make(Avatar(headFile(id).readBytes()), prefs.getBoolean("soft", false)) { f -> runOnUiThread { if (!c.cancel) say("Step 2 of 2: adding your avatar, ${Math.round(f * 100)}%${left(began, f)}", 600_000) } }
+                runOnUiThread { lastVideo = uri; watch.visibility = View.VISIBLE; lastNote = "clip ${c.note}"; work(false); say("Saved to your gallery.", 2500) }
+            } catch (e: Throwable) { runOnUiThread { if (e !is Cancelled) lastNote = "clip failed, $e, ${c.note}"; work(false); say(if (e is Cancelled) "Cancelled." else "The video could not be made: ${e.message}. Please tap Copy results.", if (e is Cancelled) 1500 else 7000) } }
+        }
+    }
+    private fun closeClip() { clip?.cancel = true; clip = null; work(false); clipBar.visibility = View.GONE; clipOpen.visibility = View.VISIBLE; stage.showStill(null); say("", 0); camera.start(prefs.getBoolean("front", true)) }
 
     // ---------- avatars: each has its own head file and slider settings ----------
     private class Saved(val id: String, var name: String)
@@ -317,7 +367,7 @@ class MainActivity : ComponentActivity() {
         "Smile big" to listOf("mouthSmileLeft", "mouthSmileRight"), "Look sad: pull your mouth corners down" to listOf("mouthFrownLeft", "mouthFrownRight"),
         "Open your mouth wide" to listOf("jawOpen"), "Pucker your lips, like a kiss" to listOf("mouthPucker"), "Snarl: show your upper teeth" to listOf("mouthUpperUpLeft", "mouthUpperUpRight"))
     private fun coach() {
-        if (coaching) return
+        if (coaching || clip != null) return
         coaching = true; calibrate.isEnabled = false
         val best = HashMap<String, Float>(); val weak = ArrayList<String>(); var rest = emptyMap<String, Float>()
         fun end(t: String, ms: Long) { taking = false; coaching = false; calibrate.isEnabled = true; say(t, ms) }
