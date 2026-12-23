@@ -158,9 +158,17 @@ class MainActivity : ComponentActivity() {
         val kinds = arrayOf("Camera", "", "Natural")
         list.addView(button("Sound: ${kinds[prefs.getInt("sound", 2)]}") { val n = 2 - prefs.getInt("sound", 2); prefs.edit().putInt("sound", n).apply(); it.text = "Sound: ${kinds[n]}" })
         list.addView(watch)
-        for ((title, sliders) in Settings.groups) {
+        for (place in intArrayOf(0, 3, 1, 2)) {
+            val (title, sliders) = Settings.groups[place]
             val mine = ArrayList<() -> Unit>()
-            list.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0)
+            val fold = title == FINE
+            val into = if (fold) LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE } else list
+            if (fold) {
+                val head = button("$title: show") { val on = into.visibility != View.VISIBLE; into.visibility = if (on) View.VISIBLE else View.GONE; it.text = "$title: ${if (on) "hide" else "show"}" }
+                list.addView(head); list.addView(into); into.addView(label("Hold an expression and move its slider until it looks right. Each slider is also a limit: at 60, it never goes past 60%.", 14f))
+                if (intent.getBooleanExtra("fine", false)) { head.performClick(); main.postDelayed({ (panel as ScrollView).scrollTo(0, head.top) }, 6000) } // for the automatic test
+            }
+            into.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(14), 0, 0)
                 addView(label(title, 20f, true), LinearLayout.LayoutParams(0, -2, 1f)); addView(button("Reset") { mine.forEach { it() } }) })
             for (s in sliders) {
                 val value = label("", 15f).apply { gravity = Gravity.END }
@@ -173,7 +181,7 @@ class MainActivity : ComponentActivity() {
                 })
                 put(); rows += s to ::put
                 mine += { Settings[s.key] = s.normal; prefs.edit().remove(key(s)).apply(); put() }
-                list.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(46)
+                into.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(46)
                     addView(label(s.name, 15f), LinearLayout.LayoutParams(dp(124), -2)); addView(bar, LinearLayout.LayoutParams(0, -2, 1f)); addView(value, LinearLayout.LayoutParams(dp(44), -2)) })
             }
         }

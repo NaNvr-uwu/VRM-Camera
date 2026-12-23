@@ -10,7 +10,7 @@ i=Image.open('/tmp/s.png').convert('RGB'); i.thumbnail((360,800)); i.save('/tmp/
 [print('SHOT$1',b[k:k+3000]) for k in range(0,len(b),3000)]"; }
 adb shell am start -W -n $A/.MainActivity; sleep 12; shot A
 adb shell am force-stop $A; adb push /tmp/head.glb $D/head.glb
-adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 15; shot B
+adb shell am start -W -n $A/.MainActivity --ez demo true --ez fine true; sleep 15; shot B
 # record six seconds, then look at the finished file
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez hd true --ei wait 10 --ei record 14; sleep 13; shot C; sleep 14; shot D; sleep 17
 adb shell ls -la /sdcard/DCIM/AvatarCamera; F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/v.mp4

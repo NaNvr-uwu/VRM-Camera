@@ -81,6 +81,8 @@ object M4 {
 
 class Slider(val key: String, val name: String, val from: Float, val to: Float, val normal: Float, val step: Float = 1f)
 
+const val FINE = "Fine-tune expressions"
+
 object Settings {
     val groups = listOf(
         "Fit and expression" to listOf(
@@ -91,7 +93,13 @@ object Settings {
             Slider("match", "Match room", 0f, 100f, 90f), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
             Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
             Slider("shadow", "Shadow on you", 0f, 100f, 45f), Slider("soft", "Soft edges", 0f, 100f, 50f)),
-        "Live movement" to listOf(Slider("flow", "Quick to smooth", 0f, 100f, 40f)))
+        "Live movement" to listOf(Slider("flow", "Quick to smooth", 0f, 100f, 40f)),
+        // Each is also a ceiling: at 60 an expression never goes past 60% of what the avatar can do.
+        FINE to listOf(
+            Slider("x-raise", "Brows up", 0f, 150f, 100f), Slider("x-lower", "Brows down", 0f, 150f, 100f), Slider("x-blink", "Blink", 50f, 150f, 100f),
+            Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
+            Slider("x-smile", "Smile", 0f, 150f, 100f), Slider("x-frown", "Frown", 0f, 150f, 100f), Slider("x-pucker", "Pucker", 0f, 150f, 80f),
+            Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f)))
     private val now = ConcurrentHashMap<String, Float>()
     init { for ((_, g) in groups) for (s in g) now[s.key] = s.normal }
     operator fun get(k: String) = now.getValue(k)
@@ -105,6 +113,26 @@ object Face {
         "mouthSmile" to (.05f to .8f), "mouthUpperUp" to (.05f to .75f), "mouthLowerDown" to (.05f to .8f), "mouthClose" to (.02f to .5f))
     @Volatile var calm: Map<String, Float>? = null
     @Volatile var most: Map<String, Float> = emptyMap()
+
+    private val fine = mapOf("browInnerUp" to "x-raise", "browOuterUp" to "x-raise", "browDown" to "x-lower", "eyeBlink" to "x-blink", "eyeWide" to "x-wide", "eyeSquint" to "x-squint",
+        "jawOpen" to "x-open", "mouthSmile" to "x-smile", "mouthFrown" to "x-frown", "mouthPucker" to "x-pucker", "mouthFunnel" to "x-pucker", "mouthUpperUp" to "x-lip", "noseSneer" to "x-nose")
+
+    /** Shapes are made to be used one at a time. Where several pull on the same skin, they share the room instead of adding up. */
+    private fun calmDown(v: HashMap<String, Float>) {
+        fun g(k: String) = v[k] ?: 0f
+        // Pucker and funnel together bend the lower lip into a V, and the small lip shapes make it worse.
+        val ooh = g("mouthPucker") + g("mouthFunnel")
+        if (ooh > 1) { v["mouthPucker"] = g("mouthPucker") / ooh; v["mouthFunnel"] = g("mouthFunnel") / ooh }
+        val p = min(1f, ooh)
+        for (k in arrayOf("mouthShrugUpper", "mouthShrugLower", "mouthRollUpper", "mouthRollLower", "mouthPressLeft", "mouthPressRight")) v[k] = g(k) * (1 - .8f * p)
+        for (s in arrayOf("Left", "Right")) {
+            for (k in arrayOf("mouthStretch", "mouthUpperUp", "mouthLowerDown")) v[k + s] = g(k + s) * (1 - .6f * p)
+            // A snarl is lip, nose and brow at once; full force on all three shows the gums and tears at the eyelids.
+            val lip = g("mouthUpperUp$s"); val nose = g("noseSneer$s"); val brow = g("browDown$s"); val pull = lip + nose + brow * .5f
+            if (pull > 1) { val k = 1 / pull; v["mouthUpperUp$s"] = lip * k; v["noseSneer$s"] = nose * k; v["browDown$s"] = brow * (.5f + .5f * k) }
+        }
+        for ((k, x) in v.entries.toList()) fine[k.removeSuffix("Left").removeSuffix("Right")]?.let { v[k] = (x * Settings[it] / 100).coerceIn(0f, 1f) }
+    }
 
     fun shape(raw: Map<String, Float>): HashMap<String, Float> {
         val v = HashMap<String, Float>(raw.size * 2); val calm = calm; val most = most
@@ -127,6 +155,7 @@ object Face {
         }
         for (k in v.keys.toList()) if (!k.startsWith("eyeLook") && !k.startsWith("eyeBlink"))
             v[k] = (g(k) * Settings[if (k.startsWith("brow")) "brows" else if (k.startsWith("eye")) "eyes" else "mouth"] / 100).coerceIn(0f, 1f)
+        calmDown(v)
         v["mouthClose"] = min(g("mouthClose"), g("jawOpen"))
         return v
     }
