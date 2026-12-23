@@ -129,7 +129,7 @@ object Face {
             for (k in arrayOf("mouthStretch", "mouthUpperUp", "mouthLowerDown")) v[k + s] = g(k + s) * (1 - .6f * p)
             // A snarl is lip, nose and brow at once; full force on all three shows the gums and tears at the eyelids.
             val lip = g("mouthUpperUp$s"); val nose = g("noseSneer$s"); val brow = g("browDown$s"); val pull = lip + nose + brow * .5f
-            if (pull > 1) { val k = 1 / pull; v["mouthUpperUp$s"] = lip * k; v["noseSneer$s"] = nose * k; v["browDown$s"] = brow * (.5f + .5f * k) }
+            if (pull > 1.5f) { val k = 1.5f / pull; v["mouthUpperUp$s"] = lip * k; v["noseSneer$s"] = nose * k; v["browDown$s"] = brow * (.5f + .5f * k) }
         }
         for ((k, x) in v.entries.toList()) fine[k.removeSuffix("Left").removeSuffix("Right")]?.let { v[k] = (x * Settings[it] / 100).coerceIn(0f, 1f) }
     }
