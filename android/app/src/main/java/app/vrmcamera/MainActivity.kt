@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
         Face.learn = prefs.getBoolean("learn", true); prefs.getString("habits", null)?.let { Face.habits.read(it) }
         demo = intent.getBooleanExtra("demo", false); auto = demo || intent.getBooleanExtra("auto", false)
         if (intent.hasExtra("wait")) prefs.edit().putInt("wait", intent.getIntExtra("wait", 3)).apply()
+        if (intent.hasExtra("ear")) prefs.edit().putBoolean("ear", intent.getBooleanExtra("ear", false)).apply()
         if (intent.hasExtra("hd")) prefs.edit().putBoolean("hd", intent.getBooleanExtra("hd", false)).apply()
         stage = Stage(this) { camera.giveBack(it) }
         camera = Camera(this, this, ::arrived) { t -> runOnUiThread { problem = t; message.text = t } }
@@ -92,8 +93,8 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
-    override fun onResume() { super.onResume(); stage.onResume() }
-    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); stage.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); stage.onResume(); seenNow = true; listen() }
+    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); seenNow = false; deaf(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; clips.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -151,6 +152,7 @@ class MainActivity : ComponentActivity() {
         list.addView(row(button(learnName()) { Face.learn = !Face.learn; prefs.edit().putBoolean("learn", Face.learn).apply(); it.text = learnName() }))
         list.addView(row(button("Forget what it learned") { android.app.AlertDialog.Builder(this).setTitle("Start over?").setMessage("This forgets your learned range and your calibration. The app starts learning again straight away.").setNegativeButton("Cancel", null)
             .setPositiveButton("Forget") { _, _ -> Face.habits.forget(); Face.calm = null; Face.most = emptyMap(); keep(); prefs.edit().remove("habits").apply(); say("Forgotten.", 1500) }.show() }))
+        earButton = button(earName()) { toggleEar() }; list.addView(row(earButton))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
         watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
         fun waitName() = prefs.getInt("wait", 3).let { if (it == 0) "Countdown: off" else "Countdown: $it s" }
@@ -215,7 +217,7 @@ class MainActivity : ComponentActivity() {
             s.shown == 0 -> "Starting the camera…"
             !s.face -> if (stage.hideLost) "No face found, picture hidden" else "No face found"
             else -> "" })
-        if (auto) android.util.Log.i("AVATAR", "${s.shown} shown ${s.tracked} tracked ${s.draw} draw ${camera.note()} video ${current?.note()} last $lastNote")
+        if (auto) android.util.Log.i("AVATAR", "${s.shown} shown ${s.tracked} tracked ${s.draw} draw ${camera.note()} video ${current?.note()} ear ${ear?.let { "${it.heard} ${it.problem}" }} voice ${stage.voice.at(SystemClock.elapsedRealtimeNanos() / 1000 - 200_000)?.let { "%.2f %.2f %.2f %.2f".format(Locale.US, it.round, it.wide, it.open, it.teeth) }} last $lastNote")
         main.postDelayed(::tick, 400)
     }
 
@@ -245,12 +247,13 @@ class MainActivity : ComponentActivity() {
     private fun begin(sound: Boolean) {
         val s = stage.stats()
         if (s.w == 0 || stage.recorder != null) { look(false); panel.visibility = View.VISIBLE; say("The camera is not ready yet.", 1500); return }
-        starting = true
+        starting = true; val e = ear; ear = null
         files.execute {
             try {
-                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 2), camera.front) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
+                e?.close() // the recording uses the microphone itself and passes on what it hears
+                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 2), camera.front, stage.voice) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
                 runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); look(true); panel.visibility = View.GONE; if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
-            } catch (e: Throwable) { runOnUiThread { starting = false; lastNote = "could not start, $e"; look(false); panel.visibility = View.VISIBLE; say("Could not start recording: ${e.message}", 5000) } }
+            } catch (e: Throwable) { runOnUiThread { starting = false; listen(); lastNote = "could not start, $e"; look(false); panel.visibility = View.VISIBLE; say("Could not start recording: ${e.message}", 5000) } }
         }
     }
     private fun describe(u: Uri): String = try {
@@ -260,7 +263,7 @@ class MainActivity : ComponentActivity() {
         String.format(Locale.US, "%.1f s, %.1f pictures/s, %s", ms / 1000, n / (ms / 1000), if (sound) "with sound" else "no sound")
     } catch (e: Exception) { "saved" }
     private fun ended(r: Recorder, uri: Uri?, problem: String?) {
-        stage.stopRecording(); current = null; record.isEnabled = true; look(false);
+        stage.stopRecording(); current = null; record.isEnabled = true; look(false); listen()
         // If this phone's own encoder stays silent, use Android's built-in one from now on.
         if (r.silent) prefs.edit().putBoolean("soft", true).apply()
         panel.visibility = View.VISIBLE
@@ -268,6 +271,21 @@ class MainActivity : ComponentActivity() {
         lastNote += " [" + r.note() + ", camera gave ${camera.came - before[0]}, tracker missed ${camera.skipped - before[1]}, screen missed ${stage.dropped - before[2]}]"
         if (uri != null) { lastVideo = uri; watch.visibility = View.VISIBLE }
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
+    }
+
+    // ---------- live listening ----------
+    private var ear: Ear? = null
+    private var seenNow = false // never listens in the background
+    private lateinit var earButton: Button
+    private val askEar = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) { prefs.edit().putBoolean("ear", true).apply(); listen() } else say("The live voice shapes need the microphone. Recordings and clips are not affected.", 4000); earButton.text = earName() }
+    private fun earName() = "Live voice shapes (uses the microphone): " + if (prefs.getBoolean("ear", false)) "on" else "off"
+    private fun mic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun listen() { if (ear == null && current == null && !starting && clip == null && prefs.getBoolean("ear", false) && mic() && seenNow) ear = Ear(stage.voice) }
+    private fun deaf() { val e = ear ?: return; ear = null; files.execute { e.close() } }
+    private fun toggleEar() {
+        if (prefs.getBoolean("ear", false)) { prefs.edit().putBoolean("ear", false).apply(); deaf() }
+        else if (mic()) { prefs.edit().putBoolean("ear", true).apply(); listen() } else { askEar.launch(Manifest.permission.RECORD_AUDIO); return }
+        earButton.text = earName()
     }
 
     // ---------- finished clips ----------
@@ -283,7 +301,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun left(began: Long, f: Float): String { val s = (SystemClock.elapsedRealtime() - began) / 1000f; return if (f < .08f || s < 2) "" else ", about ${maxOf(1, Math.round(s / f * (1 - f)))} s left" }
     private fun openClip(uri: Uri) {
-        val c = Clip(applicationContext, uri); clip = c; camera.stop(); stage.forgetFrames(); problem = ""; work(true); say("Opening the clip…", 600_000)
+        val c = Clip(applicationContext, uri); clip = c; deaf(); camera.stop(); stage.forgetFrames(); problem = ""; work(true); say("Opening the clip…", 600_000)
         val began = SystemClock.elapsedRealtime()
         clips.execute {
             try {
@@ -305,7 +323,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Throwable) { runOnUiThread { if (e !is Cancelled) lastNote = "clip failed, $e, ${c.note}"; work(false); say(if (e is Cancelled) "Cancelled." else "The video could not be made: ${e.message}. Please tap Copy results.", if (e is Cancelled) 1500 else 7000) } }
         }
     }
-    private fun closeClip() { clip?.cancel = true; clip = null; work(false); clipBar.visibility = View.GONE; clipOpen.visibility = View.VISIBLE; stage.showStill(null); say("", 0); startCamera() }
+    private fun closeClip() { clip?.cancel = true; clip = null; work(false); clipBar.visibility = View.GONE; clipOpen.visibility = View.VISIBLE; stage.showStill(null); say("", 0); startCamera(); listen() }
 
     // ---------- avatars: each has its own head file and slider settings ----------
     private class Saved(val id: String, var name: String)
@@ -438,6 +456,7 @@ class MainActivity : ComponentActivity() {
         val heat = if (Build.VERSION.SDK_INT >= 29) listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown").getOrElse(p.currentThermalStatus) { "?" } else "unknown"
         val t = listOf("Native app ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${if (camera.front) "front" else "back"} camera ${s.w} × ${s.h}",
             "Pictures/s: ${s.shown}, head updates/s: ${s.tracked}, delay ms: ${s.delay}, tracking ms: ${s.tracking}, draw ms: ${String.format(Locale.US, "%.1f", s.draw)}, power saving ${if (p.isPowerSaveMode) "ON" else "off"}, heat $heat",
+            "Live voice: " + (if (prefs.getBoolean("ear", false)) "on" + (ear?.problem?.let { ", $it" } ?: "") else "off"),
             "Last video: " + (current?.let { "still running [" + it.note() + "]" } ?: lastNote.ifEmpty { "none" }),
             "Avatar: ${activeName()}, ${avatars.size} saved. ${hdNote()}",
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },

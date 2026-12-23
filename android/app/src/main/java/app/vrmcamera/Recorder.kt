@@ -30,7 +30,7 @@ import kotlin.concurrent.thread
  * Writes one video with sound to the gallery. Pictures arrive on the drawing thread with the time the camera took them,
  * and sound carries the time the microphone heard it, on the same clock. So both stay together however long the drawing took.
  */
-class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val style: Int, private val front: Boolean, private val done: (Recorder, Uri?, String?) -> Unit) {
+class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val style: Int, private val front: Boolean, private val voice: Voice?, private val done: (Recorder, Uri?, String?) -> Unit) {
     private val video: MediaCodec = if (soft) try { MediaCodec.createByCodecName("c2.android.avc.encoder") } catch (_: Exception) { MediaCodec.createEncoderByType("video/avc") } else MediaCodec.createEncoderByType("video/avc")
     private val encoder = video.name
     @Volatile private var stopAt = 0L
@@ -147,6 +147,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 
     private fun guard(run: () -> Unit) = try { run() } catch (e: Throwable) { problem = problem ?: (e.message ?: e.toString()); finish() }
 
+    private val heard = ShortArray(2048)
     private fun listen() {
         val mic = mic!!; val codec = audio!!; val at = AudioTimestamp(); var frames = 0L; var ended = false; var prev = -1L
         while (!ended) {
@@ -158,6 +159,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
                 val us = if (mic.getTimestamp(at, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) (at.nanoTime + (frames - at.framePosition) * 1_000_000_000L / RATE) / 1000
                     else SystemClock.elapsedRealtimeNanos() / 1000 - n / 2 * 1_000_000L / RATE
                 frames += n / 2
+                if (voice != null && n > 1) { b.position(0); b.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer().get(heard, 0, bytes / 2); b.position(0); voice.feed(heard, n / 2, channels, us) }
                 ended = stopping && (last < 0 || us > last || SystemClock.elapsedRealtime() - stopAt > 1500)
                 val t = maxOf(us, prev + 1); prev = t
                 codec.queueInputBuffer(i, 0, bytes, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
@@ -221,4 +223,29 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
         done(this, if (ok) uri else null, problem)
     }
     companion object { private const val RATE = 48_000; @Volatile var testNoEnd = false }
+}
+
+/** Listens without recording, so the live picture can use the voice too. Nothing is saved. */
+class Ear(private val voice: Voice) {
+    @Volatile private var on = true
+    @Volatile var problem: String? = null; private set
+    @Volatile var heard = 0L; private set
+    private val run = thread(name = "ear") { try { listen() } catch (e: Throwable) { problem = e.message ?: "$e" } }
+    @SuppressLint("MissingPermission")
+    private fun listen() {
+        val size = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT); check(size > 0) { "no microphone" }
+        val mic = AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(size * 2, RATE / 2))
+        try {
+            check(mic.state == AudioRecord.STATE_INITIALIZED) { "the microphone is in use" }; mic.startRecording()
+            val b = ShortArray(960); val at = AudioTimestamp()
+            while (on) {
+                val n = mic.read(b, 0, b.size); check(n >= 0) { "the microphone stopped" }
+                val us = if (mic.getTimestamp(at, AudioTimestamp.TIMEBASE_BOOTTIME) == AudioRecord.SUCCESS) (at.nanoTime + (heard - at.framePosition) * 1_000_000_000L / RATE) / 1000 else SystemClock.elapsedRealtimeNanos() / 1000 - n * 1_000_000L / RATE
+                heard += n; if (n > 0) voice.feed(b, n, 1, us)
+            }
+        } finally { try { mic.stop() } catch (_: Exception) {}; mic.release() }
+    }
+    /** Lets go of the microphone; waits until it is really free. */
+    fun close() { on = false; run.join(600) }
+    private companion object { const val RATE = 48_000 }
 }

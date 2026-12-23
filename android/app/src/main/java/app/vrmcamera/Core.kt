@@ -88,7 +88,7 @@ object Settings {
         "Fit and expression" to listOf(
             Slider("size", "Size", 60f, 160f, 92f), Slider("up", "Up / down", -10f, 10f, -.5f, .5f), Slider("fwd", "Forward / back", -10f, 10f, 0f, .5f),
             Slider("tip", "Nod angle", -30f, 30f, 0f), Slider("brows", "Brows", 0f, 250f, 100f), Slider("eyes", "Eyes", 0f, 250f, 100f),
-            Slider("mouth", "Mouth", 0f, 250f, 100f), Slider("ears", "Ear bounce", 0f, 300f, 170f)),
+            Slider("mouth", "Mouth", 0f, 250f, 100f), Slider("voice", "Voice shapes", 0f, 100f, 70f), Slider("ears", "Ear bounce", 0f, 300f, 170f)),
         "Light and blending" to listOf(
             Slider("match", "Match room", 0f, 100f, 90f), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
             Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
@@ -143,7 +143,89 @@ class Habits {
     private companion object { const val BINS = 50; const val FADE = .9999f; const val LIP = 2.5f }
 }
 
-/** Turns the tracker's scores into the avatar's expressions. Same rules as the web app. */
+/** What the voice says about the mouth at one moment. The three vowel kinds add up to `sure`. */
+class Sound(val round: Float, val wide: Float, val open: Float, val teeth: Float, val beat: Float) { val sure get() = round + wide + open }
+
+/**
+ * Listens for the kind of sound being spoken: round (O, U), wide (E, I), open (A) or hissing (S, F).
+ * It compares each sound with this speaker's own average, so nothing needs to be calibrated.
+ * Nothing is stored apart from a few numbers per moment, and live only for the last seconds.
+ */
+class Voice(rate: Int, private val keep: Int) {
+    private class Bit(val t: Long, val e: Float, val f: Float, val o: Float, val h: Float, val ok: Boolean)
+    private val bits = ArrayDeque<Bit>()
+    private val step = rate / 16000.0
+    private val ring = FloatArray(SIZE); private var filled = 0; private var since = 0; private var place = 0.0; private var sum = 0f; private var got = 0; private var before = 0f; private var head = 0
+    private val re = FloatArray(SIZE); private val im = FloatArray(SIZE)
+    private var peak = -9f; private var floor = -9f
+    private var n = 100f; private var mf = -1.6f; private var mo = .1f; private var vf = 5.3f; private var vo = 5.8f // a typical voice, until this one is known
+
+    /** `t` is when the first of these samples was heard, in microseconds. */
+    @Synchronized fun feed(pcm: ShortArray, frames: Int, channels: Int, t: Long) {
+        if (bits.isNotEmpty() && t < bits.last().t - 100_000) bits.clear()
+        for (i in 0 until frames) {
+            var x = 0f; for (c in 0 until channels) x += pcm[i * channels + c]
+            sum += x / channels / 32768f; got++; place += 1.0
+            if (place < step) continue
+            place -= step; val y = sum / got; sum = 0f; got = 0
+            ring[head] = y; head = (head + 1) % SIZE; if (filled < SIZE) filled++
+            if (++since >= HOP && filled == SIZE) { since = 0; hear(t + ((i + 1) / step * 62.5).toLong() - SIZE / 2 * 1_000_000L / 16000) }
+        }
+    }
+    private fun hear(t: Long) {
+        var e = 0f
+        for (i in 0 until SIZE) { val a = ring[(head + i) % SIZE]; e += a * a; re[i] = (a - .95f * before) * WINDOW[i]; im[i] = 0f; before = a }
+        val level = kotlin.math.ln(e / SIZE + 1e-9f)
+        peak = max(level, peak - .002f); floor = min(level, floor + .004f)
+        fft(re, im)
+        fun band(a: Int, b: Int): Float { var s = 1e-10f; for (i in a * SIZE / 16000 + 1..b * SIZE / 16000) s += re[i] * re[i] + im[i] * im[i]; return kotlin.math.ln(s) }
+        val f = band(1500, 3000) - band(500, 1300); val o = band(500, 1100) - band(100, 450); val h = band(4000, 7800) - band(200, 2500)
+        val ok = level > peak - 5 && level > floor + 1.5f && level > -14f
+        if (ok && h < -.8f) { // learn this voice from its vowels only
+            n = min(n + 1, 3000f); val a = 1 / n
+            mf += (f - mf) * a; mo += (o - mo) * a; vf += ((f - mf) * (f - mf) - vf) * a; vo += ((o - mo) * (o - mo) - vo) * a
+        }
+        bits += Bit(t, level, f, o, h, ok); while (bits.size > keep) bits.removeFirst()
+    }
+
+    /** What was heard at this time, or null if nobody was listening. */
+    @Synchronized fun at(t: Long): Sound? {
+        var hi = bits.size; var lo = 0
+        while (lo < hi) { val m = (lo + hi) / 2; if (bits[m].t < t - 160_000) lo = m + 1 else hi = m }
+        var top = -99f; var near = 0; var e = 0f; var teeth = 0f; val p = FloatArray(3); var i = lo
+        val sf = sqrt(max(1f, vf)); val so = sqrt(max(1f, vo))
+        while (i < bits.size && bits[i].t <= t + 160_000) {
+            val b = bits[i++]; top = max(top, b.e)
+            if (abs(b.t - t) > 35_000) continue
+            near++; e += b.e; if (!b.ok) continue
+            val hiss = ((b.h + .8f) / 1.8f).coerceIn(0f, 1f); teeth += hiss
+            // How well does this sound fit each kind? Averages and spread come from recordings of several people.
+            val x = (b.f - mf) / sf; val y = (b.o - mo) / so; val q = FloatArray(3)
+            for (k in 0..2) { val u = x - KINDS[k * 2]; val w = y - KINDS[k * 2 + 1]; q[k] = kotlin.math.exp(-.5f * (2.15f * u * u + 2 * 1.27f * u * w + 1.99f * w * w)) }
+            val all = q[0] + q[1] + q[2] + 1e-3f; for (k in 0..2) p[k] += q[k] / all * (1 - hiss)
+        }
+        if (near < 3) return null
+        return Sound(p[0] / near, p[1] / near, p[2] / near, teeth / near, kotlin.math.exp((e / near - top) / 2).coerceIn(0f, 1f))
+    }
+    private fun fft(a: FloatArray, b: FloatArray) {
+        val n = a.size; var j = 0
+        for (i in 1 until n) { var bit = n shr 1; while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }; j = j xor bit; if (i < j) { val x = a[i]; a[i] = a[j]; a[j] = x; val y = b[i]; b[i] = b[j]; b[j] = y } }
+        var len = 2
+        while (len <= n) {
+            for (k in 0 until len / 2) { val c = COS[k * n / len]; val s = SIN[k * n / len]; var i = k
+                while (i < n) { val q = i + len / 2; val x = a[q] * c - b[q] * s; val y = a[q] * s + b[q] * c; a[q] = a[i] - x; b[q] = b[i] - y; a[i] += x; b[i] += y; i += len } }
+            len *= 2
+        }
+    }
+    private companion object {
+        const val SIZE = 512; const val HOP = 160
+        val WINDOW = FloatArray(SIZE) { (.5 - .5 * cos(2 * PI * it / SIZE)).toFloat() }
+        val COS = FloatArray(SIZE / 2) { cos(2 * PI * it / SIZE).toFloat() }; val SIN = FloatArray(SIZE / 2) { -sin(2 * PI * it / SIZE).toFloat() }
+        val KINDS = floatArrayOf(-.64f, -.09f, .76f, .02f, -.47f, 1.06f) // round, wide, open
+    }
+}
+
+/** Turns the tracker's scores into the avatar's expressions. */
 object Face {
     private val range = mapOf("eyeBlink" to (.12f to .62f), "eyeSquint" to (.45f to 1.1f), "eyeWide" to (.02f to .35f), "mouthFrown" to (.02f to .32f), "browDown" to (.05f to .7f),
         "browInnerUp" to (.05f to .75f), "browOuterUp" to (.08f to .75f), "jawOpen" to (.03f to .7f), "mouthPucker" to (.25f to .95f), "mouthFunnel" to (.03f to .4f),
@@ -159,7 +241,7 @@ object Face {
         "jawOpen" to "x-open", "mouthSmile" to "x-smile", "mouthFrown" to "x-frown", "mouthPucker" to "x-pucker", "mouthFunnel" to "x-pucker", "mouthUpperUp" to "x-lip", "noseSneer" to "x-nose")
 
     /** The gap between the lips is measured directly and much steadier than the jaw score, so it leads. */
-    private fun lips(gap: Float?, corner: Float?, talk: Float, v: HashMap<String, Float>) {
+    private fun lips(gap: Float?, corner: Float?, talk: Float, swing: Float, v: HashMap<String, Float>) {
         v.remove("lipGap"); v.remove("lipCorner"); if (gap == null) return
         fun g(k: String) = v[k] ?: 0f
         if (corner != null) { // the tracker's own frown score often stays at zero, but drooping corners can be measured
@@ -173,7 +255,9 @@ object Face {
         val full = .22f + if (r != null) (r[1].coerceIn(.13f, .3f) - .22f) * r[3] else 0f
         // Teeth showing in a smile or snarl is a gap too, but not an open jaw.
         val teeth = .035f * max(g("mouthSmileLeft"), g("mouthSmileRight")) + .03f * max(g("mouthUpperUpLeft"), g("mouthUpperUpRight"))
-        val open = ((gap - shut - teeth) / (full - shut)).coerceIn(0f, 1f).pow(.55f) // speech uses only a small part of the range, so it gets more of the movement
+        // Speech uses only a small part of the range, so it gets more of the movement. In fast speech the tracker lags and evens
+        // the openings out; `swing`, how far this one is from the middle of the last moments, brings the up and down back.
+        val open = ((gap + swing - shut - teeth) / (full - shut)).coerceIn(0f, 1f).pow(.62f)
         val parted = ((gap - shut) / .012f).coerceIn(0f, 1f)
         v["jawOpen"] = (open * .85f + g("jawOpen") * .15f) * parted
         for (k in arrayOf("mouthPucker", "mouthFunnel")) v[k] = g(k) * (1 - .5f * open)
@@ -186,6 +270,41 @@ object Face {
         for (k in arrayOf("mouthUpperUpLeft", "mouthUpperUpRight", "mouthLowerDownLeft", "mouthLowerDownRight", "mouthFunnel")) v[k] = g(k) * (.25f + .75f * parted)
     }
 
+    /** The current avatar's own mouth shapes for A, O, U, E and I, if it has all of them. */
+    @Volatile var vowels: List<String>? = null
+    fun meet(a: Avatar?) {
+        angry = a?.shapeNamed("Angry"); sad = a?.shapeNamed("Sad")
+        vowels = listOf("aa", "oh", "ou", "e", "ih").map { k -> a?.shapeNamed("vrc.v_$k") ?: a?.shapeNamed("v_$k") ?: a?.shapeNamed(k) ?: if (k == "e") a?.shapeNamed("ee") else null }.takeIf { null !in it }?.filterNotNull()
+    }
+
+    /** The voice picks the form of the mouth; how far it opens and when it closes stays with the camera. */
+    private fun speak(v: HashMap<String, Float>, s: Sound, gap: Float) {
+        val k = Settings["voice"] / 100; val some = s.sure + s.teeth; if (k <= 0) return
+        fun g(n: String) = v[n] ?: 0f
+        // In a pause the lips often stay a little apart. That should look like a rest, not like a held sound. A real yawn still opens wide.
+        val quiet = k * (1 - some * 2.5f).coerceIn(0f, 1f); v["jawOpen"] = g("jawOpen").let { it + (it.pow(2f) * 1.1f - it) * quiet }.coerceIn(0f, 1f)
+        if (some < .02f) return
+        fun more(n: String, x: Float) { for (e in arrayOf("Left", "Right")) v[n + e] = min(1f, g(n + e) + x) }
+        val parted = ((gap - .004f) / .012f).coerceIn(0f, 1f)
+        // An A opens wider than an E or O, an S hardly at all, and every syllable has its own swell.
+        var jaw = g("jawOpen") * (1 + k * (.3f * s.open - .15f * s.wide - .2f * s.round - .5f * s.teeth)) * (1 - k * .45f * min(1f, some) * (1 - s.beat))
+        val a = k * parted * (.18f + jaw) * min(1f, Settings["mouth"] / 100)
+        val names = vowels
+        if (names != null) {
+            val u = (1 - jaw * 2.5f).coerceIn(.2f, .8f) // a narrow round mouth is a U, a taller one an O
+            val add = floatArrayOf(a * s.open, a * s.round * (1 - u), a * s.round * u, a * s.wide * .5f, a * (s.wide * .5f + s.teeth * .4f))
+            for (i in 0..4) v[names[i]] = min(.9f, add[i] * 1.1f)
+            jaw *= 1 - .5f * k * s.sure // these shapes open the mouth themselves
+            for (n in arrayOf("mouthPucker", "mouthFunnel")) v[n] = g(n) * (1 - .5f * k * s.round)
+        } else {
+            v["mouthFunnel"] = min(1f, g("mouthFunnel") + a * s.round * 1.1f); v["mouthPucker"] = min(1f, g("mouthPucker") + a * s.round * .5f)
+            val ooh = g("mouthPucker") + g("mouthFunnel"); if (ooh > 1) { v["mouthPucker"] = g("mouthPucker") / ooh; v["mouthFunnel"] = g("mouthFunnel") / ooh }
+            more("mouthStretch", a * (s.wide * .9f + s.teeth * .6f)); more("mouthLowerDown", a * (s.wide * .5f + s.teeth * .6f))
+        }
+        for (e in arrayOf("Left", "Right")) for (n in arrayOf("mouthStretch", "mouthSmile")) v[n + e] = g(n + e) * (1 - .4f * k * s.round * parted)
+        v["jawOpen"] = jaw.coerceIn(0f, 1f)
+    }
+
     /** The current avatar's own names for whole faces, if it has any. */
     @Volatile var angry: String? = null
     @Volatile var sad: String? = null
@@ -195,7 +314,7 @@ object Face {
     private fun moods(v: HashMap<String, Float>) {
         fun g(k: String) = v[k] ?: 0f
         fun both(k: String) = (g(k + "Left") + g(k + "Right")) / 2
-        val open = 1 - .8f * max(both("eyeBlink").let { step(it, .5f, .95f) }, 0f)
+        val open = 1 - step(both("eyeBlink"), .25f, .9f) // mood and blink both pull the lid down, so the mood makes way
         val a = step(both("browDown"), .5f, .85f) * (1 - g("browInnerUp")) * (1 - .8f * both("mouthSmile")) * min(1.5f, Settings["x-angry"] / 100)
         val s = step(g("browInnerUp"), .12f, .45f) * step(both("mouthFrown"), .15f, .7f) * (1 - .8f * both("mouthSmile")) * min(1.5f, Settings["x-sad"] / 100)
         val still = 1 - min(1f, g("jawOpen") * 2)
@@ -228,7 +347,7 @@ object Face {
     }
 
     /** `talk` says from 0 to 1 whether the mouth was open a moment ago, which tells an M from a resting mouth. */
-    fun shape(raw: Map<String, Float>, talk: Float = 0f): HashMap<String, Float> {
+    fun shape(raw: Map<String, Float>, talk: Float = 0f, swing: Float = 0f, sound: Sound? = null): HashMap<String, Float> {
         val v = HashMap<String, Float>(raw.size * 2); val calm = calm; val most = most
         for ((k, x) in raw) {
             var (lo, hi) = range[k.removeSuffix("Left").removeSuffix("Right")] ?: (.05f to .9f)
@@ -248,7 +367,7 @@ object Face {
             v[k] = ((x - lo) / (hi - lo)).coerceIn(0f, 1f)
         }
         fun g(k: String) = v[k] ?: 0f
-        lips(raw["lipGap"], raw["lipCorner"], talk, v)
+        lips(raw["lipGap"], raw["lipCorner"], talk, swing, v)
         for (k in arrayOf("eyeWide", "mouthFrown")) { val m = max(g(k + "Left"), g(k + "Right")); v[k + "Left"] = m; v[k + "Right"] = m }
         for (s in arrayOf("Left", "Right")) {
             v["noseSneer$s"] = max(g("noseSneer$s"), g("mouthUpperUp$s") * g("browDown$s"))
@@ -259,6 +378,7 @@ object Face {
         for (k in v.keys.toList()) if (!k.startsWith("eyeLook") && !k.startsWith("eyeBlink"))
             v[k] = (g(k) * Settings[if (k.startsWith("brow")) "brows" else if (k.startsWith("eye")) "eyes" else "mouth"] / 100).coerceIn(0f, 1f)
         calmDown(v)
+        if (sound != null) speak(v, sound, raw["lipGap"] ?: (g("jawOpen") * .1f))
         moods(v)
         v["mouthClose"] = min(g("mouthClose"), g("jawOpen"))
         return v
@@ -304,7 +424,7 @@ class Avatar(file: ByteArray) {
         val world = FloatArray(16)
     }
     private class Morph(val at: IntArray, val d: FloatArray)
-    class Part(val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray) {
+    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray) {
         internal val moved = FloatArray(pos.size)
         /** Position and normal of every point, six numbers each. */
         val out: FloatBuffer = ByteBuffer.allocateDirect(count * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -367,7 +487,7 @@ class Avatar(file: ByteArray) {
                 val p = p0.obj(); val at = p["attributes"].obj(); val pos = numbers(at.int("POSITION")); val c = pos.size / 3
                 val mat = (p["material"] as? Double)?.let { mats[it.toInt()].obj() }; val pbr = mat?.get("pbrMetallicRoughness")?.obj()
                 val image = pbr?.get("baseColorTexture")?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
-                parts += Part(c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
+                parts += Part(mat?.get("doubleSided") == true, c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
                     image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")))
                 val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
                 val shapes = HashMap<String, Morph>()
@@ -454,6 +574,8 @@ class Avatar(file: ByteArray) {
     }
 }
 
+object Swing { fun of(x: Float, lo: Float, hi: Float) = ((x - (lo + hi) / 2) * .9f).coerceIn(-.03f, .03f) }
+
 /** Every face found in a clip. Unlike live, it can look ahead: it steadies the head and bridges short moments without a face. */
 class Track {
     private class Seen(val t: Long, val head: FloatArray, val raw: Map<String, Float>)
@@ -461,6 +583,10 @@ class Track {
     private val seen = ArrayList<Seen>()
     private val lights = ArrayList<Pair<Long, Light>>()
     val size get() = seen.size
+    /** The clip's sound, on the same clock. */
+    @Volatile var voice: Voice? = null
+    /** Where this clip's pictures start on the sound's clock. */
+    @Volatile var voiceFrom = 0L
     /** Times are in microseconds and must rise. */
     fun add(t: Long, head: FloatArray?, raw: Map<String, Float>?, light: Light?) { if (head != null && raw != null) seen += Seen(t, head, raw); if (light != null) lights += t to light }
     fun raw(t: Long) = seen.minByOrNull { abs(it.t - t) }?.raw
@@ -471,10 +597,19 @@ class Track {
         fun wide(d: Int): Float { var j = i + d; var m = 0f; while (j in seen.indices && abs(seen[j].t - seen[i].t) < 350_000) { m = max(m, seen[j].raw["lipGap"] ?: 0f); j += d }; return (m / .03f).coerceAtMost(1f) }
         return min(wide(-1), wide(1))
     }
+    /** How far this opening is from the middle of its neighbours. */
+    private fun swing(i: Int): Float {
+        val x = seen[i].raw["lipGap"] ?: return 0f; var lo = x; var hi = x
+        for (d in intArrayOf(-1, 1)) { var j = i + d; while (j in seen.indices && abs(seen[j].t - seen[i].t) < 260_000) { val y = seen[j].raw["lipGap"] ?: x; lo = min(lo, y); hi = max(hi, y); j += d } }
+        return Swing.of(x, lo, hi)
+    }
+    private fun form(i: Int) = Face.shape(seen[i].raw, talk(i), swing(i), voice?.at(seen[i].t + voiceFrom))
+    /** For the preview pictures: talk, swing and sound of the nearest moment. */
+    fun still(t: Long): Map<String, Float>? { val i = seen.indices.minByOrNull { abs(seen[it].t - t) } ?: return null; return form(i) }
     private fun steady(i: Int): Pose {
-        val c = seen[i]; val a = seen.getOrNull(i - 1); val b = seen.getOrNull(i + 1); val v = Face.shape(c.raw, talk(i))
+        val c = seen[i]; val a = seen.getOrNull(i - 1); val b = seen.getOrNull(i + 1); val v = form(i)
         if (a == null || b == null || c.t - a.t > 80_000 || b.t - c.t > 80_000) return Pose(c.head, v)
-        val va = Face.shape(a.raw, talk(i - 1)); val vb = Face.shape(b.raw, talk(i + 1))
+        val va = form(i - 1); val vb = form(i + 1)
         for ((k, x) in v.entries.toList()) if (!k.startsWith("eyeBlink")) {
             val c0 = if (k.startsWith("mouth") || k.startsWith("jaw")) .7f else .5f // blinks stay sharp, and speech nearly so
             v[k] = x * c0 + ((va[k] ?: 0f) + (vb[k] ?: 0f)) * (1 - c0) / 2

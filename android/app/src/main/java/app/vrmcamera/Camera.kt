@@ -31,6 +31,8 @@ class Frame(val picture: Bitmap, val turn: Int, val mirror: Boolean, val taken: 
     var head: FloatArray? = null
     var raw: Map<String, Float>? = null
     var light: Light? = null
+    /** Finished expressions, for pictures out of a clip whose neighbours and sound are known. */
+    var shapes: (() -> Map<String, Float>?)? = null
     var ready = 0L
     var tracking = 0f
     var hide = false

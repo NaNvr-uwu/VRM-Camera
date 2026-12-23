@@ -62,7 +62,7 @@ class Painter {
         val a = avatar
         if (fresh) { meshes.forEach { G.glDeleteVertexArrays(1, intArrayOf(it.vao), 0); G.glDeleteBuffers(1, intArrayOf(it.points), 0); G.glDeleteTextures(1, intArrayOf(it.texture), 0) }; meshes = a?.let(::build) ?: emptyList(); fresh = false }
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0]); G.glViewport(0, 0, w, h)
-        G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_CULL_FACE); G.glDisable(G.GL_BLEND)
+        G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_BLEND)
         G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT or G.GL_DEPTH_BUFFER_BIT)
         look.update(max(w, h))
         a?.bounce(head, dt)
@@ -75,6 +75,8 @@ class Painter {
             G.glUniform1f(G.glGetUniformLocation(headP, "uColour"), look.colour); G.glUniform1f(G.glGetUniformLocation(headP, "uShade"), look.shade)
             G.glUniform1i(G.glGetUniformLocation(headP, "map"), 0); G.glActiveTexture(G.GL_TEXTURE0)
             for (m in meshes) {
+                // Surfaces made to be seen from one side only have hidden insides that would show through, such as behind the eyelids.
+                if (m.part.both) G.glDisable(G.GL_CULL_FACE) else G.glEnable(G.GL_CULL_FACE)
                 G.glBindVertexArray(m.vao); G.glBindBuffer(G.GL_ARRAY_BUFFER, m.points)
                 G.glBufferData(G.GL_ARRAY_BUFFER, m.part.count * 24, m.part.out, G.GL_STREAM_DRAW)
                 G.glBindTexture(G.GL_TEXTURE_2D, m.texture); G.glUniform4fv(G.glGetUniformLocation(headP, "base"), 1, m.part.colour, 0)
@@ -82,7 +84,7 @@ class Painter {
             }
             G.glBindVertexArray(0)
         }
-        G.glDisable(G.GL_DEPTH_TEST)
+        G.glDisable(G.GL_DEPTH_TEST); G.glDisable(G.GL_CULL_FACE)
         G.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, fbo[0]); G.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, fbo[1])
         G.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, G.GL_COLOR_BUFFER_BIT, G.GL_NEAREST)
         G.glInvalidateFramebuffer(G.GL_READ_FRAMEBUFFER, 2, intArrayOf(G.GL_COLOR_ATTACHMENT0, G.GL_DEPTH_ATTACHMENT), 0)

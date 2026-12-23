@@ -129,12 +129,47 @@ class Clip(private val context: Context, private val source: Uri) {
         }
     }
 
+    // ---------- the clip's sound ----------
+    @Volatile private var voiceNote = ", no voice in the clip"
+    @Volatile private var heard: Pair<Voice, Long>? = null
+    /** Decodes the sound once and keeps only what is needed to shape the mouth. */
+    private fun hear() {
+        val ex = MediaExtractor(); var codec: MediaCodec? = null
+        try {
+            ex.setDataSource(context, source, null)
+            val i = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") } ?: return
+            val f = ex.getTrackFormat(i); ex.selectTrack(i); val c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)!!); codec = c
+            c.configure(f, null, null, 0); c.start()
+            var rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE); var channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT); var wide = false; var voice: Voice? = null; var from = 0L
+            val info = MediaCodec.BufferInfo(); var fed = false; var pcm = ShortArray(0); var alive = SystemClock.elapsedRealtime()
+            while (!cancel) {
+                if (!fed) { val b = c.dequeueInputBuffer(5_000); if (b >= 0) { val n = ex.readSampleData(c.getInputBuffer(b)!!, 0)
+                    if (n < 0 || ex.sampleTime > LIMIT + 1_000_000) { c.queueInputBuffer(b, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); fed = true } else { c.queueInputBuffer(b, 0, n, ex.sampleTime, 0); ex.advance() } } }
+                val o = c.dequeueOutputBuffer(info, 5_000)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { val g = c.outputFormat; rate = g.getInteger(MediaFormat.KEY_SAMPLE_RATE); channels = g.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    wide = g.containsKey(MediaFormat.KEY_PCM_ENCODING) && g.getInteger(MediaFormat.KEY_PCM_ENCODING) == android.media.AudioFormat.ENCODING_PCM_FLOAT }
+                if (o < 0) { check(SystemClock.elapsedRealtime() - alive < 15_000) { "sound stopped" }; continue }
+                alive = SystemClock.elapsedRealtime()
+                if (info.size > 0) {
+                    val b = c.getOutputBuffer(o)!!.order(ByteOrder.nativeOrder()); b.position(info.offset); b.limit(info.offset + info.size)
+                    val n = info.size / if (wide) 4 else 2; if (pcm.size < n) pcm = ShortArray(n)
+                    if (wide) { val q = b.asFloatBuffer(); for (k in 0 until n) pcm[k] = (q.get(k) * 32767).coerceIn(-32768f, 32767f).toInt().toShort() } else b.asShortBuffer().get(pcm, 0, n)
+                    val v = voice ?: Voice(rate, 40_000).also { voice = it; from = info.presentationTimeUs }
+                    v.feed(pcm, n / channels, channels, info.presentationTimeUs)
+                }
+                c.releaseOutputBuffer(o, false); if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            }
+            voice?.let { heard = it to from }
+        } finally { try { codec?.stop() } catch (_: Exception) {}; codec?.release(); ex.release() }
+    }
+
     // ---------- step 1 ----------
     /** `stand` replaces a missing face, only for the automatic test. */
     fun study(stand: ((Long) -> Found)? = null, progress: (Float) -> Unit) {
         val began = SystemClock.elapsedRealtime(); val worker = Executors.newSingleThreadExecutor(); var follower: Follower? = null; val egl = Egl(); val painter = Painter()
         try {
             painter.start(); val program = painter.program(Shaders.COPY_V, Shaders.COPY_F)
+            val ears = kotlin.concurrent.thread(name = "clip sound") { try { hear() } catch (e: Throwable) { voiceNote = ", voice not used (${e.message})" } }
             worker.submit { follower = Follower(context) }.get()
             var small: Reader? = null; var large: Reader? = null; val pages = arrayOfNulls<Bitmap>(2); val busy = arrayOfNulls<Future<*>>(2); val found = ArrayList<Pair<Frame, Long>>(); var stamp = -1L
             decode(egl) { t, fit, texture ->
@@ -158,8 +193,10 @@ class Clip(private val context: Context, private val source: Uri) {
             busy.forEach { it?.get() }
             check(track.size > 0) { "no face was found in this clip" }
             if (stills.isEmpty()) throw IllegalStateException("this clip is too short")
-            for ((s, at) in found) { s.head = track.at(at)?.head; s.raw = track.raw(at); s.light = track.light(at) }
-            note = "$rawW × $rawH turned $turn, ${"%.1f".format(Locale.US, length / 1e6)} s, face in ${track.size} of $frames pictures, following ${(SystemClock.elapsedRealtime() - began) / 1000} s"
+            while (ears.isAlive) { if (cancel) throw Cancelled(); ears.join(100) }
+            heard?.let { (v, from) -> track.voice = v; track.voiceFrom = first; voiceNote = ", voice heard" + if (from > 0) " from ${from / 1000} ms" else "" }
+            for ((s, at) in found) { s.shapes = { track.still(at) }; s.head = track.at(at)?.head; s.raw = track.raw(at); s.light = track.light(at) }
+            note = "$rawW × $rawH turned $turn, ${"%.1f".format(Locale.US, length / 1e6)} s, face in ${track.size} of $frames pictures, following ${(SystemClock.elapsedRealtime() - began) / 1000} s$voiceNote"
         } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
         finally { worker.execute { follower?.close() }; worker.shutdown(); egl.close() }
     }
