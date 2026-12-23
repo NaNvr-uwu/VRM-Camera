@@ -219,7 +219,7 @@ class Clip(private val context: Context, private val source: Uri) {
             }
             codec.signalEndOfInputStream(); drain(true)
             check(open && written > 0) { "the video encoder returned nothing" }
-            sound.until(written + 33_333); muxer.stop(); soundNote = sound.note
+            sound.until(written + 33_333); muxer.stop(); soundNote = sound.result()
         } finally {
             try { codec?.stop() } catch (_: Exception) {}; codec?.release(); egl.close(window); into?.release(); sound.close(); try { muxer.release() } catch (_: Exception) {}
         }
@@ -238,12 +238,13 @@ class Clip(private val context: Context, private val source: Uri) {
         fun until(t: Long) {
             if (to < 0) return
             while (true) {
-                val at = ex.sampleTime - first; if (ex.sampleTime < 0 || at > t) return
+                val at = ex.sampleTime - first; if (ex.sampleTrackIndex < 0 || at > t) return // times may start just below zero, so only the track tells the end
                 val n = ex.readSampleData(b, 0); if (n < 0) return
                 if (at >= 0 && at > last) { info.set(0, n, at, MediaCodec.BUFFER_FLAG_KEY_FRAME); muxer.writeSampleData(to, b, info); last = at }
                 ex.advance()
             }
         }
+        fun result() = if (to >= 0 && last < 0) ", but its sound was lost" else note
         fun close() = ex.release()
     }
 

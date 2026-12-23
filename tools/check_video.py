@@ -5,6 +5,7 @@ t = [float(p.pts * p.time_base) for p in c.demux(v) if p.pts is not None]
 c.seek(0); a = [float(p.pts * p.time_base) for p in c.demux(sound[0]) if p.pts is not None] if sound else []
 gaps = [y - x for x, y in zip(sorted(t), sorted(t)[1:])]
 print('VIDEO', v.codec_context.name, v.width, 'x', v.height, len(t), 'pictures from', round(min(t), 3), 'to', round(max(t), 3), 'longest gap', round(max(gaps or [0]), 3), '| sound', len(a), 'pieces', (round(min(a), 3), round(max(a), 3)) if a else 'none')
+if len(a) < 20 or max(a) < max(t) * .7: sys.exit('THE VIDEO HAS NO PROPER SOUND')
 c = av.open(sys.argv[1]); f = list(c.decode(video=0)); f[len(f) // 2].to_image().save(sys.argv[2])
 # A black or flat picture means the drawing never reached the video.
 from PIL import ImageStat
