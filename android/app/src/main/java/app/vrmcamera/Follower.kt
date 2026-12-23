@@ -25,10 +25,16 @@ class Follower(context: Context) {
         val r = tracker.detectForVideo(BitmapImageBuilder(s).build(), ms)
         val points = r.faceLandmarks().firstOrNull()
         return Found(r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { M4.columns(it) },
-            r.faceBlendshapes().orElse(null)?.firstOrNull()?.associate { it.categoryName() to it.score() },
+            r.faceBlendshapes().orElse(null)?.firstOrNull()?.associateTo(HashMap()) { it.categoryName() to it.score() }?.also { m -> if (points != null) m["lipGap"] = gap(points, s.width, s.height) },
             if (wantLight) light(s, points?.let { floatArrayOf(it[50].x(), it[50].y(), it[280].x(), it[280].y()) }) else null)
     }
     fun close() = tracker.close()
+
+    /** Opening between the inner lips, as a share of the face's height. */
+    private fun gap(p: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, w: Int, h: Int): Float {
+        fun d(a: Int, b: Int) = kotlin.math.hypot((p[a].x() - p[b].x()) * w, (p[a].y() - p[b].y()) * h)
+        return (d(13, 14) + d(82, 87) + d(312, 317)) / 3 / maxOf(1f, d(10, 152))
+    }
 
     private fun light(s: Bitmap, cheeks: FloatArray?): Light {
         Canvas(tiny).drawBitmap(s, null, android.graphics.Rect(0, 0, 48, 48), paint)

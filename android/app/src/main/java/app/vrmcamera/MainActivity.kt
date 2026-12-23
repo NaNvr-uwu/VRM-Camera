@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
         readList(); readSliders()
         if (prefs.getInt("sound", 2) == 1) prefs.edit().remove("sound").apply() // that choice was too quiet and is gone
         Face.calm = scores("calm"); Face.most = scores("most") ?: emptyMap()
+        Face.learn = prefs.getBoolean("learn", true); prefs.getString("habits", null)?.let { Face.habits.read(it) }
         demo = intent.getBooleanExtra("demo", false); auto = demo || intent.getBooleanExtra("auto", false)
         if (intent.hasExtra("wait")) prefs.edit().putInt("wait", intent.getIntExtra("wait", 3)).apply()
         if (intent.hasExtra("hd")) prefs.edit().putBoolean("hd", intent.getBooleanExtra("hd", false)).apply()
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume() }
-    override fun onPause() { if (count > 0) stopCount(); if (stage.recorder != null) stop(); stage.onPause(); super.onPause() }
+    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; clips.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
             f.raw = mapOf("jawOpen" to .35f + .3f * sin(t * 3), "mouthSmileLeft" to .6f, "mouthSmileRight" to .6f)
         }
         val r = f.raw
+        if (r != null && f.head != null && f.mirror && !demo && Face.learn) Face.habits.watch(r, f.head!!) // the front camera shows the owner
         if (r != null && f.head != null) { latest = r; if (taking) synchronized(takes) { takes += r } }
         stage.put(f)
     }
@@ -144,7 +146,11 @@ class MainActivity : ComponentActivity() {
         list.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
         list.addView(manage)
         list.addView(row(button("Switch camera") { if (clip != null) return@button; val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }, button("Set relaxed face") { relax() }))
+        fun learnName() = "Learn my face while I use the app: " + if (Face.learn) "on" else "off"
         list.addView(row(calibrate))
+        list.addView(row(button(learnName()) { Face.learn = !Face.learn; prefs.edit().putBoolean("learn", Face.learn).apply(); it.text = learnName() }))
+        list.addView(row(button("Forget what it learned") { android.app.AlertDialog.Builder(this).setTitle("Start over?").setMessage("This forgets your learned range and your calibration. The app starts learning again straight away.").setNegativeButton("Cancel", null)
+            .setPositiveButton("Forget") { _, _ -> Face.habits.forget(); Face.calm = null; Face.most = emptyMap(); keep(); prefs.edit().remove("habits").apply(); say("Forgotten.", 1500) }.show() }))
         list.addView(row(button("Avatar: on") { stage.avatarOn = !stage.avatarOn; it.text = if (stage.avatarOn) "Avatar: on" else "Avatar: off" }, button("Copy results") { copy() }))
         watch = button("Watch last video") { lastVideo?.let { u -> try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (e: Exception) { say("No app could open it. Look in your gallery.", 2500) } } }.apply { visibility = View.GONE }
         fun waitName() = prefs.getInt("wait", 3).let { if (it == 0) "Countdown: off" else "Countdown: $it s" }
@@ -435,6 +441,7 @@ class MainActivity : ComponentActivity() {
             "Last video: " + (current?.let { "still running [" + it.note() + "]" } ?: lastNote.ifEmpty { "none" }),
             "Avatar: ${activeName()}, ${avatars.size} saved. ${hdNote()}",
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },
+            "Learned: " + (if (!Face.learn) "off" else listOf("jawOpen", "lipGap", "mouthSmileLeft", "mouthFrownLeft", "mouthPucker", "mouthUpperUpLeft", "browInnerUp", "browDownLeft", "eyeBlinkLeft", "eyeWideLeft").mapNotNull { k -> Face.habits.ranges[k]?.let { "$k ${Math.round(it[0] * 100)}-${Math.round(it[1] * 100)} (${Math.round(it[2] * 100)}/${Math.round(it[3] * 100)}%)" } }.joinToString(", ").ifEmpty { "nothing yet" }),
             "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)
     }
