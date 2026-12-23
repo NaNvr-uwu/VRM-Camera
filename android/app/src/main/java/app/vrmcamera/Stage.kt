@@ -108,7 +108,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
                 if (f.head != null) sure = f else if (k != null && k.mirror == f.mirror && f.taken - k.taken < 150_000_000L) { f.head = k.head; f.raw = k.raw }
                 f.hide = hideLost && f.head == null
             }
-            painter.head(f.head, Face.shape(f.raw ?: emptyMap()), dt, avatarOn)
+            painter.head(if (f.hide) null else f.head, Face.shape(f.raw ?: emptyMap()), dt, avatarOn)
             last = f
             if (s == null) {
                 recorder?.let { r -> r.picture(f.taken) { painter.blend(f.head, f.turn, false, 0, 0, r.w, r.h, easeOff, f.hide) } }
@@ -121,7 +121,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         }
         val p = last
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, 0); G.glViewport(0, 0, viewW, viewH); G.glClearColor(.04f, .03f, .03f, 1f); G.glClear(G.GL_COLOR_BUFFER_BIT)
-        if (p != null) { val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt(); painter.blend(p.head, p.turn, p.mirror, (viewW - w) / 2, (viewH - h) / 2, w, h, easeOff, p.hide) }
+        if (p != null) { val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt(); painter.blend(if (p.hide) null else p.head, p.turn, p.mirror, (viewW - w) / 2, (viewH - h) / 2, w, h, easeOff, p.hide) }
         if (f != null) drawing += ((System.nanoTime() - t0) / 1e6f - drawing) * .1f
     }
 
