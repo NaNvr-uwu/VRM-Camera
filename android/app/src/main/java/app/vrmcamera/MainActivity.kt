@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
         if (prefs.getInt("sound", 2) == 1) prefs.edit().remove("sound").apply() // that choice was too quiet and is gone
         Face.calm = scores("calm"); Face.most = scores("most") ?: emptyMap()
         demo = intent.getBooleanExtra("demo", false); auto = demo || intent.getBooleanExtra("auto", false)
+        if (intent.hasExtra("wait")) prefs.edit().putInt("wait", intent.getIntExtra("wait", 3)).apply()
         if (intent.hasExtra("hd")) prefs.edit().putBoolean("hd", intent.getBooleanExtra("hd", false)).apply()
         stage = Stage(this) { camera.giveBack(it) }
         camera = Camera(this, this, ::arrived) { t -> runOnUiThread { problem = t; message.text = t } }
@@ -84,7 +85,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera() else ask.launch(Manifest.permission.CAMERA)
         ViewCompat.setAccessibilityLiveRegion(message, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         tick()
-        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + 3) * 1000L) }, 8000) }
+        intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
@@ -208,7 +209,7 @@ class MainActivity : ComponentActivity() {
     private fun startCamera() = camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false))
     private var count = 0 // seconds left until recording starts
     private fun countDown(sound: Boolean) {
-        if (count <= 0) { say(""); begin(sound); return }
+        if (count <= 0) { record.text = "Starting…"; say(""); begin(sound); return }
         record.text = "Cancel"; panel.visibility = View.GONE; say("$count", 5000); message.textSize = 64f; stage.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         main.postDelayed({ if (count > 0) { count--; message.textSize = 16f; countDown(sound) } }, 1000)
     }
