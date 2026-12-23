@@ -99,7 +99,8 @@ object Settings {
             Slider("x-raise", "Brows up", 0f, 150f, 100f), Slider("x-lower", "Brows down", 0f, 150f, 100f), Slider("x-blink", "Blink", 50f, 150f, 100f),
             Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
             Slider("x-smile", "Smile", 0f, 150f, 100f), Slider("x-frown", "Frown", 0f, 150f, 100f), Slider("x-pucker", "Pucker", 0f, 150f, 80f),
-            Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f)))
+            Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f),
+            Slider("x-angry", "Angry mood", 0f, 150f, 100f), Slider("x-sad", "Sad mood", 0f, 150f, 100f)))
     private val now = ConcurrentHashMap<String, Float>()
     init { for ((_, g) in groups) for (s in g) now[s.key] = s.normal }
     operator fun get(k: String) = now.getValue(k)
@@ -122,16 +123,19 @@ class Habits {
         for ((key, x) in raw) {
             val h = seen.getOrPut(key) { FloatArray(BINS) }
             for (i in h.indices) h[i] *= FADE
-            h[((if (key == "lipGap") x * LIP else x) * BINS).toInt().coerceIn(0, BINS - 1)] += 1f
+            h[(put(key, x) * BINS).toInt().coerceIn(0, BINS - 1)] += 1f
         }
         if (++n % 30 == 0) ranges = seen.mapValues { (key, h) -> range(key, h) }
     }
     private fun at(h: FloatArray, from: Int, q: Float): Float { var s = 0f; for (i in from until BINS) s += h[i]; s *= q; for (i in from until BINS) { s -= h[i]; if (s <= 0) return (i + .5f) / BINS }; return 1f }
+    /** Lip measurements are tiny, so they are stretched to use the whole scale. */
+    private fun put(key: String, x: Float) = when (key) { "lipGap" -> x * LIP; "lipCorner" -> (x + .04f) * 12; else -> x }
+    private fun back(key: String, y: Float) = when (key) { "lipGap" -> y / LIP; "lipCorner" -> y / 12 - .04f; else -> y }
     private fun range(key: String, h: FloatArray): FloatArray {
-        val k = if (key == "lipGap") LIP else 1f; val all = h.sum()
-        val rest = at(h, 0, if (key == "lipGap") .08f else .25f)
+        val all = h.sum()
+        val rest = at(h, 0, when (key) { "lipGap" -> .08f; "lipCorner" -> .5f; else -> .25f })
         val from = min(BINS - 1, ((rest + .07f) * BINS).toInt() + 1); var active = 0f; for (i in from until BINS) active += h[i]
-        return floatArrayOf(rest / k, at(h, from, .95f) / k, all / (all + 400), active / (active + 150))
+        return floatArrayOf(back(key, rest), back(key, at(h, from, .95f)), all / (all + 400), active / (active + 150))
     }
     @Synchronized fun forget() { seen.clear(); ranges = emptyMap(); n = 0 }
     @Synchronized fun write() = seen.entries.joinToString(";") { (k, h) -> k + "=" + h.joinToString(",") { ((it * 10).toInt() / 10f).toString() } }
@@ -155,20 +159,55 @@ object Face {
         "jawOpen" to "x-open", "mouthSmile" to "x-smile", "mouthFrown" to "x-frown", "mouthPucker" to "x-pucker", "mouthFunnel" to "x-pucker", "mouthUpperUp" to "x-lip", "noseSneer" to "x-nose")
 
     /** The gap between the lips is measured directly and much steadier than the jaw score, so it leads. */
-    private fun lips(gap: Float?, v: HashMap<String, Float>) {
-        v.remove("lipGap"); if (gap == null) return
+    private fun lips(gap: Float?, corner: Float?, talk: Float, v: HashMap<String, Float>) {
+        v.remove("lipGap"); v.remove("lipCorner"); if (gap == null) return
         fun g(k: String) = v[k] ?: 0f
+        if (corner != null) { // the tracker's own frown score often stays at zero, but drooping corners can be measured
+            val c = habits.ranges["lipCorner"]?.takeIf { learn }
+            val rest = .004f + if (c != null) (c[0].coerceIn(-.006f, .012f) - .004f) * c[2] else 0f
+            val f = ((corner - rest - .006f) / .009f).coerceIn(0f, 1f)
+            for (s in arrayOf("mouthFrownLeft", "mouthFrownRight")) v[s] = max(g(s), f)
+        }
         val r = habits.ranges["lipGap"]?.takeIf { learn }
         val shut = .004f + if (r != null) (r[0].coerceIn(0f, .02f)) * r[2] else 0f
         val full = .22f + if (r != null) (r[1].coerceIn(.13f, .3f) - .22f) * r[3] else 0f
         // Teeth showing in a smile or snarl is a gap too, but not an open jaw.
         val teeth = .035f * max(g("mouthSmileLeft"), g("mouthSmileRight")) + .03f * max(g("mouthUpperUpLeft"), g("mouthUpperUpRight"))
-        val open = ((gap - shut - teeth) / (full - shut)).coerceIn(0f, 1f).pow(.75f)
+        val open = ((gap - shut - teeth) / (full - shut)).coerceIn(0f, 1f).pow(.55f) // speech uses only a small part of the range, so it gets more of the movement
         val parted = ((gap - shut) / .012f).coerceIn(0f, 1f)
-        v["jawOpen"] = (open * .75f + g("jawOpen") * .25f) * parted
+        v["jawOpen"] = (open * .85f + g("jawOpen") * .15f) * parted
+        for (k in arrayOf("mouthPucker", "mouthFunnel")) v[k] = g(k) * (1 - .5f * open)
+        // On most avatars the lip shrug parts the lips, which is wrong for a closed mouth. The frown above says it better.
+        for (k in arrayOf("mouthShrugLower", "mouthShrugUpper")) v[k] = g(k) * (.1f + .3f * parted)
+        val press = .5f * talk * (1 - parted); for (k in arrayOf("mouthPressLeft", "mouthPressRight")) v[k] = max(g(k), press)
+        v["mouthRollLower"] = max(g("mouthRollLower"), press * .6f)
         v["mouthClose"] = g("mouthClose") * parted
         // Shut lips hide the teeth, which is what makes M, B and P readable.
         for (k in arrayOf("mouthUpperUpLeft", "mouthUpperUpRight", "mouthLowerDownLeft", "mouthLowerDownRight", "mouthFunnel")) v[k] = g(k) * (.25f + .75f * parted)
+    }
+
+    /** The current avatar's own names for whole faces, if it has any. */
+    @Volatile var angry: String? = null
+    @Volatile var sad: String? = null
+    private fun step(x: Float, a: Float, b: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
+
+    /** Reads angry and sad from several signs together and lets the avatar show them properly. */
+    private fun moods(v: HashMap<String, Float>) {
+        fun g(k: String) = v[k] ?: 0f
+        fun both(k: String) = (g(k + "Left") + g(k + "Right")) / 2
+        val open = 1 - .8f * max(both("eyeBlink").let { step(it, .5f, .95f) }, 0f)
+        val a = step(both("browDown"), .5f, .85f) * (1 - g("browInnerUp")) * (1 - .8f * both("mouthSmile")) * min(1.5f, Settings["x-angry"] / 100)
+        val s = step(g("browInnerUp"), .12f, .45f) * step(both("mouthFrown"), .15f, .7f) * (1 - .8f * both("mouthSmile")) * min(1.5f, Settings["x-sad"] / 100)
+        val still = 1 - min(1f, g("jawOpen") * 2)
+        for (e in arrayOf("Left", "Right")) {
+            v["mouthFrown$e"] = max(g("mouthFrown$e"), .5f * a * still).coerceAtMost(1f)
+            if (angry != null) { v["browDown$e"] = g("browDown$e") * (1 - .4f * min(1f, a)); v["eyeSquint$e"] = g("eyeSquint$e") * (1 - min(1f, a)) }
+            else { v["eyeSquint$e"] = max(g("eyeSquint$e"), .6f * a).coerceAtMost(1f); v["noseSneer$e"] = max(g("noseSneer$e"), .3f * a).coerceAtMost(1f) }
+            if (sad == null) v["eyeBlink$e"] = max(g("eyeBlink$e"), .12f * s)
+        }
+        angry?.let { v[it] = (.85f * a * open).coerceAtMost(1f) }
+        sad?.let { v[it] = (.85f * s * open).coerceAtMost(1f); v["browInnerUp"] = g("browInnerUp") * (1 - .5f * min(1f, s)) }
+        if (sad == null) v["browInnerUp"] = min(1f, g("browInnerUp") * (1 + .8f * s))
     }
 
     /** Shapes are made to be used one at a time. Where several pull on the same skin, they share the room instead of adding up. */
@@ -188,7 +227,8 @@ object Face {
         for ((k, x) in v.entries.toList()) fine[k.removeSuffix("Left").removeSuffix("Right")]?.let { v[k] = (x * Settings[it] / 100).coerceIn(0f, 1f) }
     }
 
-    fun shape(raw: Map<String, Float>): HashMap<String, Float> {
+    /** `talk` says from 0 to 1 whether the mouth was open a moment ago, which tells an M from a resting mouth. */
+    fun shape(raw: Map<String, Float>, talk: Float = 0f): HashMap<String, Float> {
         val v = HashMap<String, Float>(raw.size * 2); val calm = calm; val most = most
         for ((k, x) in raw) {
             var (lo, hi) = range[k.removeSuffix("Left").removeSuffix("Right")] ?: (.05f to .9f)
@@ -208,7 +248,7 @@ object Face {
             v[k] = ((x - lo) / (hi - lo)).coerceIn(0f, 1f)
         }
         fun g(k: String) = v[k] ?: 0f
-        lips(raw["lipGap"], v)
+        lips(raw["lipGap"], raw["lipCorner"], talk, v)
         for (k in arrayOf("eyeWide", "mouthFrown")) { val m = max(g(k + "Left"), g(k + "Right")); v[k + "Left"] = m; v[k + "Right"] = m }
         for (s in arrayOf("Left", "Right")) {
             v["noseSneer$s"] = max(g("noseSneer$s"), g("mouthUpperUp$s") * g("browDown$s"))
@@ -219,6 +259,7 @@ object Face {
         for (k in v.keys.toList()) if (!k.startsWith("eyeLook") && !k.startsWith("eyeBlink"))
             v[k] = (g(k) * Settings[if (k.startsWith("brow")) "brows" else if (k.startsWith("eye")) "eyes" else "mouth"] / 100).coerceIn(0f, 1f)
         calmDown(v)
+        moods(v)
         v["mouthClose"] = min(g("mouthClose"), g("jawOpen"))
         return v
     }
@@ -274,6 +315,8 @@ class Avatar(file: ByteArray) {
     val parts = ArrayList<Part>()
     val images = ArrayList<ByteArray>()
     val shapes: Int
+    /** Finds a shape whatever its spelling, such as Angry or angry. */
+    fun shapeNamed(name: String) = morphs.flatMap { it.keys }.firstOrNull { it.equals(name, true) }
     val eye = FloatArray(3)
     private val nodes: List<Node>
     private val order: IntArray
@@ -423,10 +466,15 @@ class Track {
     fun raw(t: Long) = seen.minByOrNull { abs(it.t - t) }?.raw
     fun light(t: Long) = (lights.lastOrNull { it.first <= t } ?: lights.firstOrNull())?.second
 
+    /** Lips open shortly before and shortly after: this closed mouth is an M, B or P. */
+    private fun talk(i: Int): Float {
+        fun wide(d: Int): Float { var j = i + d; var m = 0f; while (j in seen.indices && abs(seen[j].t - seen[i].t) < 350_000) { m = max(m, seen[j].raw["lipGap"] ?: 0f); j += d }; return (m / .03f).coerceAtMost(1f) }
+        return min(wide(-1), wide(1))
+    }
     private fun steady(i: Int): Pose {
-        val c = seen[i]; val a = seen.getOrNull(i - 1); val b = seen.getOrNull(i + 1); val v = Face.shape(c.raw)
+        val c = seen[i]; val a = seen.getOrNull(i - 1); val b = seen.getOrNull(i + 1); val v = Face.shape(c.raw, talk(i))
         if (a == null || b == null || c.t - a.t > 80_000 || b.t - c.t > 80_000) return Pose(c.head, v)
-        val va = Face.shape(a.raw); val vb = Face.shape(b.raw)
+        val va = Face.shape(a.raw, talk(i - 1)); val vb = Face.shape(b.raw, talk(i + 1))
         for ((k, x) in v.entries.toList()) if (!k.startsWith("eyeBlink")) {
             val c0 = if (k.startsWith("mouth") || k.startsWith("jaw")) .7f else .5f // blinks stay sharp, and speech nearly so
             v[k] = x * c0 + ((va[k] ?: 0f) + (vb[k] ?: 0f)) * (1 - c0) / 2

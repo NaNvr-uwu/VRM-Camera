@@ -441,7 +441,7 @@ class MainActivity : ComponentActivity() {
             "Last video: " + (current?.let { "still running [" + it.note() + "]" } ?: lastNote.ifEmpty { "none" }),
             "Avatar: ${activeName()}, ${avatars.size} saved. ${hdNote()}",
             "Sliders: " + rows.joinToString(", ") { "${it.first.key} ${Settings[it.first.key]}".removeSuffix(".0") },
-            "Learned: " + (if (!Face.learn) "off" else listOf("jawOpen", "lipGap", "mouthSmileLeft", "mouthFrownLeft", "mouthPucker", "mouthUpperUpLeft", "browInnerUp", "browDownLeft", "eyeBlinkLeft", "eyeWideLeft").mapNotNull { k -> Face.habits.ranges[k]?.let { "$k ${Math.round(it[0] * 100)}-${Math.round(it[1] * 100)} (${Math.round(it[2] * 100)}/${Math.round(it[3] * 100)}%)" } }.joinToString(", ").ifEmpty { "nothing yet" }),
+            "Learned: " + (if (!Face.learn) "off" else listOf("jawOpen", "lipGap", "lipCorner", "mouthSmileLeft", "mouthFrownLeft", "mouthPucker", "mouthUpperUpLeft", "browInnerUp", "browDownLeft", "eyeBlinkLeft", "eyeWideLeft").mapNotNull { k -> Face.habits.ranges[k]?.let { "$k ${if (k == "lipCorner") "%.3f".format(Locale.US, it[0]) else "${Math.round(it[0] * 100)}-${Math.round(it[1] * 100)}"} (${Math.round(it[2] * 100)}/${Math.round(it[3] * 100)}%)" } }.joinToString(", ").ifEmpty { "nothing yet" }),
             "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)
     }

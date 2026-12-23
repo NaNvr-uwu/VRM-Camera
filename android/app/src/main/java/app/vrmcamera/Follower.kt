@@ -25,11 +25,18 @@ class Follower(context: Context) {
         val r = tracker.detectForVideo(BitmapImageBuilder(s).build(), ms)
         val points = r.faceLandmarks().firstOrNull()
         return Found(r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { M4.columns(it) },
-            r.faceBlendshapes().orElse(null)?.firstOrNull()?.associateTo(HashMap()) { it.categoryName() to it.score() }?.also { m -> if (points != null) m["lipGap"] = gap(points, s.width, s.height) },
+            r.faceBlendshapes().orElse(null)?.firstOrNull()?.associateTo(HashMap()) { it.categoryName() to it.score() }?.also { m -> if (points != null) { m["lipGap"] = gap(points, s.width, s.height); r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { h -> m["lipCorner"] = corner(points, s.width, s.height, M4.columns(h)) } } },
             if (wantLight) light(s, points?.let { floatArrayOf(it[50].x(), it[50].y(), it[280].x(), it[280].y()) }) else null)
     }
     fun close() = tracker.close()
 
+    /** How far the mouth corners hang below the middle of the lips, measured along the head's own upright so nodding does not count. */
+    private fun corner(p: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, w: Int, h: Int, m: FloatArray): Float {
+        fun mid(a: Int, b: Int, f: (com.google.mediapipe.tasks.components.containers.NormalizedLandmark) -> Float) = (f(p[a]) + f(p[b])) / 2
+        val x = (mid(13, 14) { it.x() } - mid(61, 291) { it.x() }) * w; val y = -(mid(13, 14) { it.y() } - mid(61, 291) { it.y() }) * h; val z = -(mid(13, 14) { it.z() } - mid(61, 291) { it.z() }) * w
+        val k = kotlin.math.sqrt(m[4] * m[4] + m[5] * m[5] + m[6] * m[6])
+        return (m[4] * x + m[5] * y + m[6] * z) / k / maxOf(1f, kotlin.math.hypot((p[10].x() - p[152].x()) * w, (p[10].y() - p[152].y()) * h))
+    }
     /** Opening between the inner lips, as a share of the face's height. */
     private fun gap(p: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, w: Int, h: Int): Float {
         fun d(a: Int, b: Int) = kotlin.math.hypot((p[a].x() - p[b].x()) * w, (p[a].y() - p[b].y()) * h)
