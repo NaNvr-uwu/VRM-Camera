@@ -15,16 +15,37 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       # The same signing key every time, so a new version installs over the old one.
-      - uses: actions/cache@v4
-        with: { path: ~/.android/debug.keystore, key: signing-1 }
-      - run: |
-          mkdir -p ~/.android
-          [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Avatar camera test"
+      # It comes from the repository secrets. Without it the build stops; it never makes a new key.
+      - name: Fetch the signing key
+        env: { KEY: '${{ secrets.SIGNING_KEY }}', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
+        run: |
+          [ -n "$KEY" ] && [ -n "$SIGNING_PASSWORD" ] || { echo "::error::The secrets SIGNING_KEY and SIGNING_PASSWORD are missing"; exit 1; }
+          umask 077
+          printf %s "$KEY" | base64 -di > "$RUNNER_TEMP/signing.p12"
+          name=$(keytool -list -keystore "$RUNNER_TEMP/signing.p12" -storepass:env SIGNING_PASSWORD 2>/dev/null | sed -n 's/, .*PrivateKeyEntry.*//p')
+          [ -n "$name" ] || { echo "::error::The signing key cannot be opened with SIGNING_PASSWORD"; exit 1; }
+          echo "SIGNING_ALIAS=$name" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.14.3' }
       - name: Build for an emulated phone
         working-directory: android
+        env: { SIGNING_FILE: '${{ runner.temp }}/signing.p12', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
         run: gradle :app:assembleRelease -Pabi=x86_64 --no-daemon && cp app/build/outputs/apk/release/app-release.apk /tmp/emulator.apk
+      - name: Build for real phones
+        working-directory: android
+        env: { SIGNING_FILE: '${{ runner.temp }}/signing.p12', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
+        run: gradle :app:assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk ../yipsnap.apk
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/signing.p12"
+      # The fingerprint is public: it is part of every APK. A different one would not install over the old version.
+      - name: Check the certificate
+        env: { EXPECTED: 'FINGERPRINT_TO_FILL_IN' }
+        run: |
+          tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          found=$("$tool" verify --print-certs yipsnap.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "Certificate: $found"
+          [ -n "$found" ] && [ "$found" = "$EXPECTED" ] || { echo "::error::The app is signed with the wrong key"; exit 1; }
       - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Run it on an emulated phone
         timeout-minutes: 16
@@ -38,9 +59,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back virtualscene
           disable-animations: true
           script: bash tools/emulator_test.sh
-      - name: Build for real phones
-        working-directory: android
-        run: gradle :app:assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk ../yipsnap.apk
       - name: Offer the APK as a download
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
