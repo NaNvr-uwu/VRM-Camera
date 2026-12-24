@@ -26,8 +26,9 @@ class Follower(context: Context, private val single: Boolean = false) {
         val points = r.faceLandmarks().firstOrNull()
         return Found(r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { M4.columns(it) },
             r.faceBlendshapes().orElse(null)?.firstOrNull()?.associateTo(HashMap()) { it.categoryName() to it.score() }?.also { m -> if (points != null) { m["lipGap"] = gap(points, s.width, s.height); r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { h -> m["lipCorner"] = corner(points, s.width, s.height, M4.columns(h)) } } },
-            if (wantLight) light(s, points?.let { floatArrayOf(it[50].x(), it[50].y(), it[280].x(), it[280].y()) }) else null)
+            if (wantLight || (points != null && !lit)) light(s, points, r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { M4.columns(it) }).also { lit = it.shine != null } else { if (points == null) lit = false; null })
     }
+    private var lit = false // whether the light on this face has been read; a new face is read at once
     fun close() = tracker.close()
 
     /** How far the mouth corners hang below the middle of the lips, measured along the head's own upright so nodding does not count. */
@@ -43,7 +44,24 @@ class Follower(context: Context, private val single: Boolean = false) {
         return (d(13, 14) + d(82, 87) + d(312, 317)) / 3 / maxOf(1f, d(10, 152))
     }
 
-    private fun light(s: Bitmap, cheeks: FloatArray?): Light {
+    /** The average colour of a small square, from 0 to 1. */
+    private fun spot(s: Bitmap, fx: Float, fy: Float, side: Int): FloatArray? {
+        val x = (fx * s.width).toInt() - side / 2; val y = (fy * s.height).toInt() - side / 2
+        if (x < 0 || y < 0 || x + side > s.width || y + side > s.height) return null
+        s.getPixels(patch, 0, side, x, y, side, side); val c = FloatArray(3); val n = side * side
+        for (i in 0 until n) { val p = patch[i]; c[0] += (p shr 16 and 255).toFloat(); c[1] += (p shr 8 and 255).toFloat(); c[2] += (p and 255).toFloat() }
+        for (i in 0..2) c[i] = c[i] / (n * 255); return c
+    }
+    private val patch = IntArray(24 * 24)
+    /** Colour behind the head from the small copy: its middle, how it changes to the right, and upwards. */
+    private fun glow(): FloatArray {
+        fun mean(xs: IntRange, ys: IntRange) = FloatArray(3).also { c -> for (y in ys) for (x in xs) { val p = pixels[y * 48 + x]; c[0] += (p shr 16 and 255).toFloat(); c[1] += (p shr 8 and 255).toFloat(); c[2] += (p and 255).toFloat() }; for (i in 0..2) c[i] = c[i] / (xs.count() * ys.count() * 255) }
+        val l = mean(0..9, 0..29); val r = mean(38..47, 0..29); val t = mean(0..47, 0..6)
+        return FloatArray(9) { val i = it % 3; val m = (l[i] + r[i]) / 2; when (it / 3) { 0 -> m; 1 -> (r[i] - l[i]) / 2; else -> t[i] - m } }
+    }
+
+    private fun light(s: Bitmap, points: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>?, head: FloatArray?): Light {
+        val cheeks = points?.let { floatArrayOf(it[50].x(), it[50].y(), it[280].x(), it[280].y()) }
         Canvas(tiny).drawBitmap(s, null, android.graphics.Rect(0, 0, 48, 48), paint)
         tiny.getPixels(pixels, 0, 48, 0, 0, 48, 48)
         val c = FloatArray(3)
@@ -55,6 +73,11 @@ class Follower(context: Context, private val single: Boolean = false) {
         }
         var side = 0f
         if (cheeks != null) { val l = at(cheeks[0], cheeks[1]); val r = at(cheeks[2], cheeks[3]); if (l + r > 20) side = ((r - l) / (l + r) * 3).coerceIn(-1f, 1f); if (cheeks[2] < cheeks[0]) side = -side }
-        return Light(FloatArray(3) { c[it] / (48 * 48 * 255) }, side)
+        val room = FloatArray(3) { c[it] / (48 * 48 * 255) }
+        val shine = if (points != null && head != null) {
+            val tall = kotlin.math.hypot((points[10].x() - points[152].x()) * s.width, (points[10].y() - points[152].y()) * s.height); val wide = (tall * .05f).toInt().coerceIn(3, 24)
+            Shine.of(Shine.spots.map { spot(s, points[it].x(), points[it].y(), wide) }, head, room, glow())
+        } else null
+        return Light(room, side, shine)
     }
 }

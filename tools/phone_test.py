@@ -22,6 +22,7 @@ NAMES = {
     9: 'Name, icon and version are right',
     10: 'Take a picture and find it in the gallery',
     11: 'Put the avatar on a photo from the phone',
+    12: 'Dynamic lighting gives the avatar the light of the room',
 }
 say = functools.partial(print, flush=True)
 
@@ -525,6 +526,41 @@ def test11():
     r, g, b = np.asarray(p.resize((180, 320)))[10, 20].astype(int)
     need(r > 180 and g < 80 and b < 80, 'the photo was turned the wrong way', 'the photo is the right way up')
     return f"{p.width} x {p.height}, upright, avatar on the face (without Android's own file window)"
+
+
+def test12():
+    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, first without and then with dynamic lighting. Checks that the switch works and that the avatar turns pink on the left and blue on the right."""
+    import numpy as np
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
+    adb('push', '/tmp/lamps.jpg', f'{FILES}/photo.jpg')
+
+    def colours(name):
+        """Red minus blue on the left and on the right of the avatar's head."""
+        before = saved('.jpg')
+        start(auto=True, photo=True)
+        p = saved_picture(before)
+        keep(p, name)
+        k = p.width / 1800
+        side = lambda x: np.asarray(p.crop([int(v * k) for v in (x, 1000, x + 140, 1250)]), float).mean((0, 1))
+        l, r = side(620), side(940)
+        say(f'Left {l.round()}, right {r.round()}')
+        return (l[0] - l[2]) - (r[0] - r[2])
+    doing('saving the photo without dynamic lighting')
+    off = colours('12a-off')
+    doing('switching dynamic lighting on')
+    start(demo=True)
+    home = ready()
+    tap('Light', home)
+    nodes = wait_for('Dynamic lighting, off', 'Match room', 'Close')
+    tap('Dynamic lighting, off', nodes)
+    nodes = wait_for('Dynamic lighting, on', 'Close')
+    picture('12b-switched-on')
+    tap('Close', nodes)
+    doing('saving the same photo with dynamic lighting')
+    on = colours('12c-on')
+    say(f'Difference between left and right: {off:.0f} without, {on:.0f} with dynamic lighting')
+    need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
+    return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
 
 
 # ---------- running and reporting ----------

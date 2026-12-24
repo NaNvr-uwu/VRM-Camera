@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -90,6 +92,7 @@ object Settings {
             Slider("tip", "Nod angle", -30f, 30f, 0f), Slider("brows", "Brows", 0f, 250f, 100f), Slider("eyes", "Eyes", 0f, 250f, 100f),
             Slider("mouth", "Mouth", 0f, 250f, 100f), Slider("voice", "Voice shapes", 0f, 100f, 70f), Slider("ears", "Ear bounce", 0f, 300f, 170f)),
         "Light and blending" to listOf(
+            Slider("dynamic", "Dynamic lighting", 0f, 1f, 0f), // a switch, saved like the sliders
             Slider("match", "Match room", 0f, 100f, 90f), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
             Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
             Slider("shadow", "Shadow on you", 0f, 100f, 45f), Slider("soft", "Soft edges", 0f, 100f, 50f)),
@@ -386,16 +389,76 @@ object Face {
     }
 }
 
-/** Colour of the room and the side the light comes from, eased so it never flickers. */
-class Light(val c: FloatArray, val side: Float)
+/** Colour of the room and the side the light comes from. `shine` is the light from every side, see Shine; null when it could not be read. */
+class Light(val c: FloatArray, val side: Float, val shine: FloatArray? = null)
+
+/** Dynamic lighting: reads from the real face how much light of which colour arrives from which side, so the avatar can be lit the same way.
+ *  Light on a surface is described as a + b · (direction the surface faces), for red, green and blue on their own.
+ *  The result holds a, b.x, b.y, b.z with three colours each, then the glow behind the head: its middle, how it changes to the right and upwards. */
+object Shine {
+    /** Places on the face without lips, eyes or much beard, as numbers of the tracker's points, and where each one faces when looking straight at the camera. */
+    val spots = intArrayOf(151, 5, 195, 199, 69, 299, 104, 333, 50, 280, 117, 346, 205, 425, 187, 411, 123, 352)
+    private val ways = floatArrayOf(0f, .27f, .96f, 0f, .55f, .84f, 0f, .78f, .63f, 0f, -.16f, .99f, -.42f, .23f, .88f, .42f, .23f, .88f, -.6f, .27f, .75f, .6f, .27f, .75f, -.57f, .24f, .78f, .57f, .24f, .78f,
+        -.63f, .34f, .69f, .63f, .34f, .69f, -.42f, .07f, .91f, .42f, .07f, .91f, -.67f, -.16f, .73f, .67f, -.16f, .73f, -.88f, .13f, .45f, .88f, .13f, .45f)
+    private val skin = floatArrayOf(1.34f, .88f, .70f) // the usual tint of skin, dark or light; only its hue counts
+    private fun lum(c: FloatArray) = c[0] * .3f + c[1] * .59f + c[2] * .11f
+
+    /** `seen` holds the colour of every spot, or null where it is outside the picture. `room` is the average colour of the whole picture, `glow` as described above. */
+    fun of(seen: List<FloatArray?>, head: FloatArray, room: FloatArray, glow: FloatArray): FloatArray? {
+        val k = sqrt(head[0] * head[0] + head[1] * head[1] + head[2] * head[2]); if (k < 1e-4f) return null
+        val way = ArrayList<FloatArray>(); val got = ArrayList<FloatArray>()
+        for ((i, c) in seen.withIndex()) if (c != null) {
+            val x = ways[i * 3]; val y = ways[i * 3 + 1]; val z = ways[i * 3 + 2]
+            val n = FloatArray(4) { if (it == 0) 1f else (head[it - 1] * x + head[3 + it] * y + head[7 + it] * z) / k }
+            if (n[3] > .15f) { way += n; got += FloatArray(3) { c[it].coerceIn(0f, 1f).pow(2.2f) } } // turned away from the camera, a spot shows something else
+        }
+        if (way.size < 8) return null
+        val mean = FloatArray(3) { c -> max(.0005f, got.map { it[c] }.average().toFloat()) }
+        val trust = FloatArray(way.size) { 1f }; var fit = Array(3) { FloatArray(4) }
+        // Hair, glasses or a hand do not fit the rest of the face. What fits badly counts less in the next round.
+        repeat(4) {
+            fit = Array(3) { c -> solve(way, FloatArray(way.size) { got[it][c] / mean[c] }, trust) ?: return null }
+            for (i in way.indices) { var off = 0f; for (c in 0..2) off += abs(got[i][c] / mean[c] - (0..3).sumOf { (fit[c][it] * way[i][it]).toDouble() }.toFloat()) / 3; trust[i] = 1 / (1 + (off / .15f).pow(2)) }
+        }
+        // How bright it is comes from the room alone. Taken from the face, dark skin would make the avatar dark and light skin make it pale.
+        val r = FloatArray(3) { max(.0005f, room[it]).pow(2.2f) }
+        val level = ((lum(r) / .2f).pow(.75f) * .62f).coerceIn(.12f, 1.25f)
+        // Coloured light tints face and room alike. A tint that only one of them has is a painted wall, clothes or the skin itself.
+        val x = FloatArray(3) { ln((mean[it] / lum(mean) / skin[it]).coerceIn(.2f, 3f)) }; val y = FloatArray(3) { ln((r[it] / lum(r)).coerceIn(.2f, 3f)) }
+        fun dot(p: FloatArray, q: FloatArray) = p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+        val lx = sqrt(dot(x, x)) + 1e-4f; val ly = sqrt(dot(y, y)) + 1e-4f; val same = max(0f, dot(x, y) / lx / ly) * sqrt(lx * ly)
+        val hue = FloatArray(3) { exp((x[it] / lx + y[it] / ly) / 2 * same) }; val h = lum(hue)
+        val o = FloatArray(21) { i -> if (i < 12) fit[i % 3][i / 3] * hue[i % 3] / h * level else glow[i - 12] }
+        return if (o.all { it.isFinite() }) o else null
+    }
+
+    /** Least squares for four unknowns, slightly pulled towards even light so that a few odd spots cannot make it wild. */
+    private fun solve(way: List<FloatArray>, y: FloatArray, trust: FloatArray): FloatArray? {
+        val m = Array(4) { FloatArray(5) }
+        for ((i, n) in way.withIndex()) for (a in 0..3) { for (b in 0..3) m[a][b] += n[a] * n[b] * trust[i]; m[a][4] += n[a] * y[i] * trust[i] }
+        for (a in 1..3) m[a][a] += .25f
+        for (i in 0..3) {
+            val p = (i..3).maxByOrNull { abs(m[it][i]) }!!; val t = m[i]; m[i] = m[p]; m[p] = t; if (abs(m[i][i]) < 1e-6f) return null
+            for (j in 0..3) if (j != i) { val f = m[j][i] / m[i][i]; for (q in i..4) m[j][q] -= f * m[i][q] }
+        }
+        return FloatArray(4) { m[it][4] / m[it][it] }
+    }
+}
+
+/** What the avatar's light should look like now, eased so it never flickers. */
 class Look {
     private var c: FloatArray? = null
     private var side = 0f
     val tint = FloatArray(3); val sun = FloatArray(3)
     var soft = 0f; var shadow = 0f; var colour = 1f; var shade = 0f
-    fun forget() { c = null }
+    /** Dynamic lighting: how strongly it applies (0 is off), the light as Shine describes it, and the glow behind the head. */
+    var dynamic = 0f; private set
+    val shine = FloatArray(12); val glow = FloatArray(9)
+    private var goal: FloatArray? = null; private var near: FloatArray? = null
+    fun forget() { c = null; goal = null; near = null }
     fun learn(l: Light?, f: Float) {
         if (l == null) return
+        if (l.shine != null) { goal = l.shine; if (near == null || f >= 1f) near = l.shine.clone() }
         val o = c; if (o == null) { c = l.c.clone(); side = l.side; return }
         for (i in 0..2) o[i] += (l.c[i] - o[i]) * f
         side += (l.side - side) * f
@@ -415,6 +478,16 @@ class Look {
         sun[0] = ((if (o == null) 0f else side) * m * 1.2f + Settings["side"] / 100 * 1.6f).coerceIn(-1.8f, 1.8f); sun[1] = .7f; sun[2] = .6f
         val n = sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]); for (i in 0..2) sun[i] /= n
         soft = Settings["soft"] / 100 * 3 * longSide / 1920; shadow = Settings["shadow"] / 100 * .8f
+        val s = near; val g = goal; dynamic = 0f
+        if (s == null || g == null) return
+        for (i in s.indices) s[i] += (g[i] - s[i]) * .1f // the light is read a few times a second, but moves a little in every picture
+        if (Settings["dynamic"] < .5f) return
+        dynamic = m; val turn = shade * 2 // the normal position of Shading is the light as it was read
+        for (i in 0..11) shine[i] = if (i < 3) s[i] else s[i] * turn
+        val by = Settings["side"] / 100 * .8f; for (i in 0..2) shine[3 + i] += s[i] * by
+        for (i in 0..8) glow[i] = s[12 + i]
+        for (i in 0..2) tint[i] = bright // the room is already in the light
+        tint[0] *= 1 + k; tint[2] *= 1 - k
     }
 }
 
@@ -661,12 +734,20 @@ void main(){ vN = mat3(model) * n; vT = t; gl_Position = view * model * vec4(p, 
     const val HEAD_F = """#version 300 es
 precision highp float;
 in vec3 vN; in vec2 vT; out vec4 o;
-uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uColour, uShade;
+uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uColour, uShade, uDynamic; uniform vec3 uShine[4], uGlow[3];
 void main(){
   vec3 c = texture(map, vT).rgb * base.rgb, n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
-  c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade);
-  c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
+  if (uDynamic > 0.) { // the light read from the real face, and a faint edge in the colour of what is behind
+    c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
+    vec3 e = max(uShine[0] + uShine[1] * n.x + uShine[2] * n.y + uShine[3] * n.z, uShine[0] * .12);
+    c = clamp(c * mix(vec3(1.), pow(max(e, vec3(0.)), vec3(1. / 2.2)), uDynamic), 0., 1.);
+    vec3 g = clamp(uGlow[0] + uGlow[1] * n.x + uGlow[2] * n.y, 0., 1.);
+    c = 1. - (1. - c) * (1. - g * g * pow(1. - clamp(n.z, 0., 1.), 2.5) * .55 * uDynamic);
+  } else {
+    c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade);
+    c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
+  }
   o = vec4(clamp(c, 0., 1.), 1.);
 }"""
     const val MIX_V = """#version 300 es

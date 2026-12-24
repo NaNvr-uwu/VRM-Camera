@@ -117,50 +117,54 @@ jobs:
         uses: actions/download-artifact@v7
         with: { name: apps, path: /tmp/apps }
       # A failed test does not stop the others, so one run shows everything that is wrong.
-      - name: "Test 1 of 11: The app opens and shows the test avatar"
+      - name: "Test 1 of 12: The app opens and shows the test avatar"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 1
-      - name: "Test 2 of 11: Record a video, check picture and sound"
+      - name: "Test 2 of 12: Record a video, check picture and sound"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 2
-      - name: "Test 3 of 11: Put the avatar on an existing video"
+      - name: "Test 3 of 12: Put the avatar on an existing video"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 12
         run: python3 tools/phone_test.py 3
-      - name: "Test 4 of 11: Open every panel and play a video"
+      - name: "Test 4 of 12: Open every panel and play a video"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 4
-      - name: "Test 5 of 11: Every saved video is in the app's list"
+      - name: "Test 5 of 12: Every saved video is in the app's list"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 5
-      - name: "Test 6 of 11: Drag a slider, type a number, close the panel"
+      - name: "Test 6 of 12: Drag a slider, type a number, close the panel"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 6
-      - name: "Test 7 of 11: Each avatar keeps its own sliders, and copying works"
+      - name: "Test 7 of 12: Each avatar keeps its own sliders, and copying works"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 7
-      - name: "Test 8 of 11: Replacing an avatar file keeps its sliders"
+      - name: "Test 8 of 12: Replacing an avatar file keeps its sliders"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 8
-      - name: "Test 9 of 11: Name, icon and version are right"
+      - name: "Test 9 of 12: Name, icon and version are right"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 9
-      - name: "Test 10 of 11: Take a picture and find it in the gallery"
+      - name: "Test 10 of 12: Take a picture and find it in the gallery"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 10
-      - name: "Test 11 of 11: Put the avatar on a photo from the phone"
+      - name: "Test 11 of 12: Put the avatar on a photo from the phone"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 11
+      - name: "Test 12 of 12: Dynamic lighting gives the avatar the light of the room"
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        timeout-minutes: 8
+        run: python3 tools/phone_test.py 12
       - name: Write the table of results
         if: ${{ !cancelled() }}
         run: python3 tools/phone_test.py results

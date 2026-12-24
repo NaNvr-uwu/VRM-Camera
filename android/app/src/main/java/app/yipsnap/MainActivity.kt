@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
     private val panels = linkedMapOf(
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
-        "light" to linkedMapOf("Room" to listOf("match", "bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
+        "light" to linkedMapOf("Room" to listOf("dynamic", "match", "bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
     private val tabs = HashMap<String, String>()
     private var opened = ""
@@ -287,10 +287,19 @@ class MainActivity : ComponentActivity() {
             if (opened != "set") head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; prefs.edit().remove(key(s)).apply() }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
             if (opened == "set") options(tab, body)
-            for (k in keys) body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
+            for (k in keys) if (k == "dynamic") body.addView(dynamicRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
             avatars.find { it.id == active }?.let { a -> if (opened != "set") body.addView(label("Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun dynamicRow(): View {
+        val s = Settings.find("dynamic"); val on = Settings[s.key] > .5f
+        return LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52); setPadding(dp(6), dp(4), dp(8), dp(4)); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat())
+            contentDescription = "${s.name}, ${if (on) "on" else "off"}"
+            addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(s.name, 15f).shadowed()); addView(label("Follows the light and colours around you", 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(Knob(context, on), LinearLayout.LayoutParams(dp(50), dp(30)))
+            setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = if (on) 0f else 1f; prefs.edit().putFloat(key(s), Settings[s.key]).apply(); fill() } }
     }
 
     private fun sliderRow(s: Slider, head: View, body: LinearLayout): View {
