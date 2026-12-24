@@ -87,7 +87,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     fun engine(chip: Boolean) { trouble = null; follower.execute {
         if (closed) return@execute
         tracker?.close(); tracker = null
-        if (chip) try { tracker = Follower(context, chip = true) } catch (e: Throwable) { trouble = e.message?.take(120) ?: "$e" }
+        if (chip) try { tracker = Follower(context, chip = true) } catch (e: Throwable) { trouble = e.message?.replace('\n', ' ')?.take(120) ?: "$e" }
         if (tracker == null) open()
     } }
     private var lastFound: Found? = null

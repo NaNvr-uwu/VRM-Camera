@@ -793,7 +793,7 @@ def test15():
     need(shows_test_head(picture('15b-afterwards')), 'the avatar is not back after the heat test', 'the avatar is back')
     now_shown = re.search(r'(\d+) shown', log('AVATAR'))
     need(now_shown and int(now_shown[1]) > 0, 'the live picture stands still after the heat test', 'the live picture runs')
-    home = wait_for('Settings', 'Record')
+    home = wait_for('Settings', 'Your gallery')
     tap('Settings', home); tap('More', wait_for('More', 'Close')); wait_for('Heat test', 'Copy results'); picture('15c-where-it-is')
     return 'all 13 parts measured, test recording deleted, normal picture back'
 
@@ -816,7 +816,7 @@ def test16():
     def opened(avatar):
         """Opens the photo and waits for its preview, with this avatar in use."""
         doing('opening the photo')
-        start(demo=True, photo=True)
+        start(photo=True)  # without the test helper that saves by itself
         nodes = wait_for('Save picture', 'Back to camera', f'Avatar: {avatar}. Change', 'Fit', seconds=60)
         need(not look('Record', nodes), 'the camera buttons show in the preview')
         return nodes
