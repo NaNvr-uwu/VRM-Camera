@@ -492,6 +492,18 @@ def pictures():
             say('SHOT', os.path.basename(f)[:-4], t[k:k + 3000])
 
 
+def race():
+    for hasty in (True, False, True, False):
+        adb('logcat', '-c', check=False)
+        before = len(videos()); start(demo=True, rounds=35, hasty=hasty); end = time.time() + 480
+        while 'done' not in log('ROUNDS') and time.time() < end:
+            time.sleep(5)
+        time.sleep(6)
+        start(demo=True); ready(); time.sleep(5)
+        say('RACE announced at once:' if hasty else 'RACE new way:', log('ROUNDS')[-20:], '| new files', len(videos()) - before, '| all files', len(videos()), '|', log('VIDEOS')[-14:])
+    say('RACE', shell("content query --uri content://media/external/video/media --projection owner_package_name:is_pending | sed 's/Row: [0-9]* //' | sort | uniq -c", check=False))
+
+
 if __name__ == '__main__':
     what = sys.argv[1]
-    sys.exit(results() if what == 'results' else pictures() if what == 'pictures' else run(int(what)))
+    sys.exit(race() if what == 'race' else results() if what == 'results' else pictures() if what == 'pictures' else run(int(what)))

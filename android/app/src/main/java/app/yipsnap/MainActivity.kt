@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
         tick()
         if (intent.getBooleanExtra("tour", false)) for ((i, k) in listOf("fit", "face", "set", "av", "", "play").withIndex()) main.postDelayed({ if (k == "play") { films.firstOrNull()?.let(::play); return@postDelayed }; open(k); if (k == "face") { tabs[k] = "Mouth"; fill() }; if (k.isEmpty()) videosPage() }, 14_000L + i * 9_000) // for the automatic test
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
-        rounds = intent.getIntExtra("rounds", 0); if (rounds > 0) main.postDelayed(::nextRound, 8000)
+        hasty = intent.getBooleanExtra("hasty", false); rounds = intent.getIntExtra("rounds", 0); if (rounds > 0) main.postDelayed(::nextRound, 8000)
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)

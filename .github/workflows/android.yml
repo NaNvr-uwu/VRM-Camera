@@ -61,7 +61,7 @@ jobs:
     name: 2. Test on an emulated phone
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     steps:
       - name: Get the code
         uses: actions/checkout@v4
@@ -138,6 +138,10 @@ jobs:
         if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 9
+      - name: "Trial: old and new ways of saving"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 40
+        run: python3 tools/phone_test.py race
       - name: Write the table of results
         if: ${{ !cancelled() }}
         run: python3 tools/phone_test.py results

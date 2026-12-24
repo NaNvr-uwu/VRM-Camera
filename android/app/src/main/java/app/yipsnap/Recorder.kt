@@ -230,7 +230,9 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
  * announcing it during that moment can make the entry disappear. So this waits first and then
  * checks the entry itself, because the file can also be opened while it is still hidden. True once the video is in the list the app reads.
  */
+@Volatile var hasty = false // trial only
 fun publish(r: android.content.ContentResolver, uri: Uri): Boolean {
+    if (hasty) { r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null); return true }
     Thread.sleep(500)
     repeat(4) {
         try { r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) } catch (_: Exception) {}
