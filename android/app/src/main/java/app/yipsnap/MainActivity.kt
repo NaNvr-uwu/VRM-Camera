@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
         tick()
         if (intent.getBooleanExtra("tour", false)) for ((i, k) in listOf("fit", "face", "set", "av", "", "play").withIndex()) main.postDelayed({ if (k == "play") { films.firstOrNull { !it.picture }?.let(::play); return@postDelayed }; open(k); if (k == "face") { tabs[k] = "Mouth"; fill() }; if (k.isEmpty()) galleryPage() }, 14_000L + i * 9_000) // for the automatic test
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
+        intent.getIntExtra("heat", 0).let { n -> if (n > 0) main.postDelayed({ heatTest(n) }, 8000) } // for the automatic test
         rounds = intent.getIntExtra("rounds", 0); if (rounds > 0) main.postDelayed(::nextRound, 8000)
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume(); seenNow = true; listen() }
-    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); ring.hide(); camera.letGo(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
+    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); heat?.finish("stopped, the app was left"); ring.hide(); camera.letGo(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; photo?.cancel = true; clips.execute { photos.close() }; clips.shutdown(); thumbs.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -303,7 +304,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -396,6 +397,7 @@ class MainActivity : ComponentActivity() {
             "More" -> {
                 toggle("Show debug info", "Small numbers at the top of the picture", prefs.getBoolean("debug", false)) { prefs.edit().putBoolean("debug", !prefs.getBoolean("debug", false)).apply() }
                 row("Copy results", "To paste into a chat when something looks wrong", null) { copy() }
+                if (!editing) row("Heat test", "Takes about 9 minutes and finds out what warms up the phone", null) { heatTest(40) }
                 row("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", "Nothing leaves your phone: this app has no internet access", null) {}
             }
         }
@@ -935,6 +937,20 @@ class MainActivity : ComponentActivity() {
         step(0)
     }
 
+    private var heat: Heat? = null
+    /** Runs the live picture with one part changed at a time, see Heat. The back button stops it. */
+    private fun heatTest(seconds: Int) {
+        if (coaching || editing || count > 0 || starting || saving || snapping || stage.recorder != null) return
+        if (avatars.isEmpty()) { say("Add an avatar first.", 2000); return }
+        if (!auto && getSystemService(android.os.BatteryManager::class.java).isCharging) { say("Please unplug the phone first. The test reads the battery.", 5000); return }
+        if (!auto && getSystemService(PowerManager::class.java).isPowerSaveMode) { say("Please turn off power saving first.", 5000); return }
+        coaching = true; open(""); paint()
+        heat = Heat(this, stage, camera, seconds, prefs.getBoolean("soft", false), { say(it, 3000) }, { prefs.edit().putString("heat", it).apply() }) { why ->
+            heat = null; coaching = false; paint(); startCamera()
+            say(if (why == "finished") "Heat test done. Tap Settings, More, Copy results." else "Heat test $why. What it measured so far is in Copy results.", 30_000)
+        }.also { it.start() }
+    }
+
     private fun hdNote() = "Quality ${if (prefs.getBoolean("hd", false)) "1080p" else "720p"}, countdown ${prefs.getInt("wait", 3)} s, blur ${if (stage.hideLost) "on" else "off"}"
     private fun copy() {
         val s = stage.stats(); val p = getSystemService(PowerManager::class.java)
@@ -946,7 +962,7 @@ class MainActivity : ComponentActivity() {
             "Avatar: ${activeName()}, ${avatars.size} saved. ${hdNote()}",
             "Sliders: " + Settings.groups.flatMap { it.second }.joinToString(", ") { "${it.key} ${Settings[it.key]}".removeSuffix(".0") },
             "Learned: " + (if (!Face.learn) "off" else listOf("jawOpen", "lipGap", "lipCorner", "mouthSmileLeft", "mouthFrownLeft", "mouthPucker", "mouthUpperUpLeft", "browInnerUp", "browDownLeft", "eyeBlinkLeft", "eyeWideLeft").mapNotNull { k -> Face.habits.ranges[k]?.let { "$k ${if (k == "lipCorner") "%.3f".format(Locale.US, it[0]) else "${Math.round(it[0] * 100)}-${Math.round(it[1] * 100)}"} (${Math.round(it[2] * 100)}/${Math.round(it[3] * 100)}%)" } }.joinToString(", ").ifEmpty { "nothing yet" }),
-            "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).joinToString("\n")
+            "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).plus(listOfNotNull(prefs.getString("heat", null))).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)
     }
 }

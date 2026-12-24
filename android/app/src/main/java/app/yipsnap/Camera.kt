@@ -59,8 +59,8 @@ class Frame(val picture: Bitmap, val turn: Int, val mirror: Boolean, val taken: 
 
 /** Camera to tracker. One thread copies pictures so the camera never waits, a second one follows the face. */
 class Camera(private val context: Context, private val owner: LifecycleOwner, private val onFrame: (Frame) -> Unit, private val onProblem: (String) -> Unit) {
-    private val copier = Executors.newSingleThreadExecutor()
-    private val follower = Executors.newSingleThreadExecutor()
+    private val copier = Executors.newSingleThreadExecutor { Thread(it, "copy") }
+    private val follower = Executors.newSingleThreadExecutor { Thread(it, "track") }
     private val queued = AtomicInteger(0)
     private val spare = ConcurrentLinkedQueue<Bitmap>()
     private var made = 0
@@ -81,6 +81,17 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
+    /** Why the graphics chip could not follow the face; null if it could. */
+    @Volatile var trouble: String? = null; private set
+    /** For the heat test: follows the face on the graphics chip or, as usual, on the processor. */
+    fun engine(chip: Boolean) { trouble = null; follower.execute {
+        if (closed) return@execute
+        tracker?.close(); tracker = null
+        if (chip) try { tracker = Follower(context, chip = true) } catch (e: Throwable) { trouble = e.message?.take(120) ?: "$e" }
+        if (tracker == null) open()
+    } }
+    private var lastFound: Found? = null
+
     /** Takes single large pictures. Always there, so that changing between video and picture does not restart the camera. */
     private var stills: ImageCapture? = null
 
@@ -95,7 +106,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val choice = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                 val builder = ImageAnalysis.Builder().setResolutionSelector(ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(ResolutionStrategy(if (large) Size(1920, 1080) else Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+                        .setResolutionStrategy(ResolutionStrategy(Trial.size ?: if (large) Size(1920, 1080) else Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 val more = Camera2Interop.Extender(builder)
@@ -107,7 +118,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val analysis = builder.build()
                 analysis.setAnalyzer(copier) { take(it, useFront) }
                 provider.unbindAll(); stills = null; if (useFront != side) { auto = true; side = useFront }; letGo(); live = null; lens = -1f
-                try {
+                if (Trial.stills) try {
                     val c = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setFlashMode(ImageCapture.FLASH_MODE_OFF)
                         .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
@@ -227,6 +238,8 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun follow(f: Frame) {
         if (closed) return
+        val old = lastFound
+        if (!Trial.tracking && old != null) { f.head = old.head; f.raw = old.raw; f.ready = SystemClock.elapsedRealtimeNanos(); onFrame(f); return }
         val k = 640f / maxOf(f.w, f.h); val w = (f.w * k).toInt(); val h = (f.h * k).toInt()
         val s = small?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { small = it }
         Canvas(s).drawBitmap(f.picture, Matrix().apply {
@@ -236,6 +249,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         stamp = maxOf(stamp + 1, f.taken / 1_000_000)
         val r = tracker?.follow(s, stamp, count++ % 12 == 0)
         f.tracking = (System.nanoTime() - t) / 1e6f
+        if (r?.head != null || lastFound == null) lastFound = r
         f.head = r?.head; f.raw = r?.raw; f.light = r?.light
         f.ready = SystemClock.elapsedRealtimeNanos()
         onFrame(f)

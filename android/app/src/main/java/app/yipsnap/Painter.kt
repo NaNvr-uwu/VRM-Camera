@@ -24,6 +24,7 @@ class Painter {
     private var meshes = emptyList<Mesh>()
     private var avatar: Avatar? = null
     private var fresh = true
+    private var bare = false // the layer is empty and stays so
 
     /** Call once whenever the drawing context is new. */
     fun start() {
@@ -50,7 +51,7 @@ class Painter {
     fun size(nw: Int, nh: Int) {
         if (w == nw && h == nh) return
         if (layer != 0) { G.glDeleteTextures(1, intArrayOf(layer), 0); G.glDeleteFramebuffers(2, fbo, 0); G.glDeleteRenderbuffers(2, rbo, 0) }
-        w = nw; h = nh
+        w = nw; h = nh; bare = false
         layer = texture(true); G.glTexStorage2D(G.GL_TEXTURE_2D, 32 - Integer.numberOfLeadingZeros(max(w, h)), G.GL_RGBA8, w, h)
         G.glGenFramebuffers(2, fbo, 0); G.glGenRenderbuffers(2, rbo, 0)
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0])
@@ -63,6 +64,11 @@ class Painter {
     fun head(head: FloatArray?, shapes: Map<String, Float>, dt: Float, on: Boolean) {
         val a = avatar
         if (fresh) { meshes.forEach { G.glDeleteVertexArrays(1, intArrayOf(it.vao), 0); G.glDeleteBuffers(1, intArrayOf(it.points), 0); G.glDeleteTextures(1, intArrayOf(it.texture), 0) }; meshes = a?.let(::build) ?: emptyList(); fresh = false }
+        if (!Trial.avatar) { // the heat test leaves the avatar out: empty the layer once, then do nothing
+            if (!bare) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glGenerateMipmap(G.GL_TEXTURE_2D); bare = true }
+            return
+        }
+        bare = false
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0]); G.glViewport(0, 0, w, h)
         G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_BLEND)
         G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT or G.GL_DEPTH_BUFFER_BIT)

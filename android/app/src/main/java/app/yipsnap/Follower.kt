@@ -13,12 +13,12 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 class Found(val head: FloatArray?, val raw: Map<String, Float>?, val light: Light?)
 
 /** Finds one face in upright pictures. Make it, use it and close it on the same thread, with rising times. `single` is for pictures that have nothing to do with each other. */
-class Follower(context: Context, private val single: Boolean = false) {
+class Follower(context: Context, private val single: Boolean = false, chip: Boolean = false) {
     private val tiny = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
     private val pixels = IntArray(48 * 48)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val tracker = FaceLandmarker.createFromOptions(context, FaceLandmarker.FaceLandmarkerOptions.builder()
-        .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").setDelegate(Delegate.CPU).build())
+        .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").setDelegate(if (chip) Delegate.GPU else Delegate.CPU).build())
         .setRunningMode(if (single) RunningMode.IMAGE else RunningMode.VIDEO).setNumFaces(1).setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true).build())
 
     fun follow(s: Bitmap, ms: Long, wantLight: Boolean): Found {

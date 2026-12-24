@@ -25,6 +25,7 @@ NAMES = {
     12: 'Select several items in the gallery, share and delete them',
     13: 'Focus, exposure and colours of the camera',
     14: 'Dynamic lighting gives the avatar the light of the room',
+    15: 'The heat test runs through and puts everything back',
 }
 say = functools.partial(print, flush=True)
 
@@ -746,6 +747,36 @@ def test14():
     both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '14d-off-and-on')
     need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
     return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
+
+
+def test15():
+    """Runs the heat test with short parts. Checks that every part gives numbers, that its test recording is deleted again, and that the normal picture with the avatar is back afterwards. The emulated phone has no real battery and says nothing about heat."""
+    from check_video import shows_test_head
+    everything = lambda: adb('logcat', '-d', '-s', 'HEAT').splitlines()
+    before = videos()
+    doing('running the heat test with 8 seconds per part')
+    start(demo=True, hd=False, heat=8)
+    end = time.time() + 300; shot = 0
+    while not any('Heat test finished' in l or 'Heat test stopped' in l for l in everything()):
+        need(time.time() < end, f'the heat test did not end. {" / ".join(everything()[-2:])[-500:]}')
+        if not shot and any('HEAT' in l and ' 1 normal' in l for l in everything()):
+            shot = 1; picture('15a-running')
+        time.sleep(2)
+    lines = [l.split('HEAT', 1)[1].split(': ', 1)[1] for l in everything() if ' I HEAT' in l and ': ' in l.split('HEAT', 1)[1]]
+    for l in lines:
+        say('  ' + l)
+    need('Heat test finished' in lines[-1], f'the heat test did not run to its end: {lines[-1]}')
+    parts = [l for l in lines if re.match(r'\d+ .*processor \d+ %', l)]
+    need([int(l.split()[0]) for l in parts] == list(range(1, 14)), f'only {len(parts)} of 13 parts gave numbers', 'all 13 parts gave numbers')
+    doing('checking that everything is back to normal')
+    time.sleep(12)
+    need(videos() == before, 'the test recording was not deleted', 'the test recording is deleted')
+    need(shows_test_head(picture('15b-afterwards')), 'the avatar is not back after the heat test', 'the avatar is back')
+    now_shown = re.search(r'(\d+) shown', log('AVATAR'))
+    need(now_shown and int(now_shown[1]) > 0, 'the live picture stands still after the heat test', 'the live picture runs')
+    home = wait_for('Settings', 'Record')
+    tap('Settings', home); tap('More', wait_for('More', 'Close')); wait_for('Heat test', 'Copy results'); picture('15c-where-it-is')
+    return 'all 13 parts measured, test recording deleted, normal picture back'
 
 
 # ---------- running and reporting ----------
