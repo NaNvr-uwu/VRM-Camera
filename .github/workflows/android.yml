@@ -43,8 +43,9 @@ jobs:
         env: { EXPECTED: 'd2790790d6eb9b25d2eb974e7e4f786035d957b441a79b2efcfb1e5aea8fd39b' }
         run: |
           tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          found=$("$tool" verify --print-certs yipsnap.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          echo "Certificate: $found"
+          "$tool" verify --print-certs yipsnap.apk > /tmp/certs.txt && cat /tmp/certs.txt || { cat /tmp/certs.txt; echo "::error::The signature is not valid"; exit 1; }
+          # Versions of the tool word these lines differently, so only the end of the line counts.
+          found=$(sed -nE 's/.*certificate SHA-256 digest: ([0-9a-f]{64}).*/\1/p' /tmp/certs.txt | sort -u)
           [ -n "$found" ] && [ "$found" = "$EXPECTED" ] || { echo "::error::The app is signed with the wrong key"; exit 1; }
       - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Run it on an emulated phone
