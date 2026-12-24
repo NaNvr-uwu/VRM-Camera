@@ -23,6 +23,7 @@ NAMES = {
     10: 'Take a picture and find it in the gallery',
     11: 'Put the avatar on a photo from the phone',
     12: 'Select several items in the gallery, share and delete them',
+    13: 'Focus, exposure and colours of the camera',
 }
 say = functools.partial(print, flush=True)
 
@@ -595,6 +596,62 @@ def test12():
     wait_for('1 selected'); shell('input keyevent 4'); time.sleep(1)
     need(not look('1 selected', wait_for('Multi-select')), 'the back key did not turn Multi-select off', 'holding turns it on, the back key turns it off')
     return 'filter, Select all, sharing window, two of the videos deleted'
+
+
+def test13():
+    """Holds the picture to lock the focus, slides the sun up, and takes all colour out with a slider of the camera panel. Checks that the numbers follow and that the live picture and a taken picture are grey. The emulated camera cannot show whether focusing really makes anything sharper."""
+    import numpy as np
+    def colour(p):
+        a = np.asarray(p.convert('RGB').resize((90, 90)), float)
+        return float((a.max(2) - a.min(2)).mean())
+    middle = (150, 250, 930, 1000)  # the picture, without the buttons
+    number = lambda name, nodes: float(look(f'{name}, exact number', nodes)['text'])
+    before = saved('.jpg')
+    start(demo=True, wait=0)
+    home = ready()
+    live = colour(picture('13a-before').crop(middle))
+    doing('tapping the picture to focus')
+    shell('input tap 400 700'); time.sleep(1); picture('13b-focus')
+    doing('holding the picture to lock focus and exposure')
+    time.sleep(6)
+    shell('input swipe 400 700 400 700 1200'); time.sleep(2)
+    wait_for('Focus and exposure locked')
+    say('  ✓ holding the picture locks')
+    doing('sliding the sun up')
+    shell('input swipe 610 700 610 600 1500'); time.sleep(2); picture('13c-locked')
+    how = re.search(r'exposure .*? aimed .*? video', log('AVATAR'))
+    say(f'The app says: {how and how[0][:-6]}')
+    doing('opening the camera tools')
+    tap('Camera tools', home)
+    nodes = wait_for('Exposure', 'Contrast', 'Saturation, exact number', 'White balance', 'Close')
+    need(abs(number('Exposure', nodes) - 1) <= .1, f'the sun was moved to 1, but the exposure is {number("Exposure", nodes):g}', 'the Exposure slider follows the sun')
+    doing('taking all colour out')
+    tap('Saturation, exact number', nodes); shell('input text 0'); time.sleep(1); shell('input keyevent 66'); time.sleep(3)
+    grey = colour(picture('13d-look').crop(middle))
+    say(f'Colour in the live picture: {live:.1f} before, {grey:.1f} now')
+    need(live > 6 and grey < 3, 'the Saturation slider does not change the picture', 'the live picture is grey')
+    doing('releasing the lock')
+    tap('Focus', nodes)
+    nodes = wait_for('Lock focus and exposure, on', 'Close'); picture('13e-focus-panel')
+    tap('Lock focus and exposure, on', nodes)
+    tap('Close', wait_for('Lock focus and exposure, off', 'Close'))
+    say('  ✓ the lock can be released')
+    doing('taking a grey picture')
+    tap('Picture', home)
+    tap('Take a picture', wait_for('Take a picture'))
+    p = saved_picture(before); keep(p, '13f-grey-picture')
+    need(colour(p) < 3, 'the taken picture is not grey', 'the taken picture is grey too')
+    doing('going back to normal')
+    tap('Camera tools', wait_for('Camera tools', 'Take a picture'))
+    nodes = wait_for('Look', 'Close')
+    tap('Look', nodes)
+    tap('Reset look', wait_for('Reset look'))
+    nodes = wait_for('Saturation, exact number', 'Close')
+    need(number('Saturation', nodes) == 100 and number('Exposure', nodes) == 0, 'the sliders did not go back to normal', 'the sliders are back to normal')
+    tap('Close', nodes)
+    tap('File', home)
+    need(not look('Camera tools', wait_for('Open a file')), 'the camera tools still show in File', 'File shows no camera tools')
+    return 'lock, sun and sliders work, in the live picture and in a taken one'
 
 
 # ---------- running and reporting ----------
