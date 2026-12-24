@@ -24,7 +24,7 @@ NAMES = {
     11: 'Put the avatar on a photo from the phone',
     12: 'Select several items in the gallery, share and delete them',
     13: 'Focus, exposure and colours of the camera',
-    14: 'Dynamic lighting gives the avatar the light of the room',
+    14: 'Room light: Off, Simple and Dynamic change the avatar as they should',
     15: 'The heat test runs through and puts everything back',
     16: 'Change the avatar of an open file and choose whether adjustments stay',
 }
@@ -307,7 +307,7 @@ def test4():
     import numpy as np
     start(demo=True, wait=3)
     home = ready()
-    for n, (button, inside) in enumerate((('Fit', 'Size'), ('Face', 'Brows up'), ('Light', 'Match room'), ('Settings', 'Quality*'))):
+    for n, (button, inside) in enumerate((('Fit', 'Size'), ('Face', 'Brows up'), ('Light', 'Strength'), ('Settings', 'Quality*'))):
         doing(f'opening {button}')
         tap(button, home)
         nodes = wait_for(inside, 'Close')
@@ -712,7 +712,7 @@ def test13():
 
 
 def test14():
-    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, first without and then with dynamic lighting. Checks that the switch works and that the avatar turns pink on the left and blue on the right."""
+    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, with each of the three kinds of room light. Checks that the buttons work, that Off shows other colours than Simple, and that with Dynamic the avatar turns pink on the left and blue on the right."""
     import numpy as np
     subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
     adb('push', '/tmp/lamps.jpg', f'{FILES}/photo.jpg')
@@ -730,24 +730,42 @@ def test14():
         say(f'Left {l.round()}, right {r.round()}')
         heads.append(p.crop([int(v * k) for v in (400, 600, 1300, 1700)]).resize((450, 550)))
         return (l[0] - l[2]) - (r[0] - r[2])
-    doing('saving the photo without dynamic lighting')
-    off = colours('14a-off')
-    doing('switching dynamic lighting on')
+    doing('saving the photo with Simple')
+    simple = colours('14a-simple')
+    doing('choosing Dynamic')
     start(demo=True)
     home = ready()
     tap('Light', home)
-    nodes = wait_for('Dynamic lighting, off', 'Match room', 'Close')
-    tap('Dynamic lighting, off', nodes)
-    nodes = wait_for('Dynamic lighting, on', 'Close')
-    picture('14b-switched-on')
+    nodes = wait_for('One colour and brightness for the whole head', 'Strength', 'Close')
+    tap('Room light: Dynamic', nodes)
+    nodes = wait_for('Each side takes on the light it gets', 'Close')
+    picture('14b-dynamic')
     tap('Close', nodes)
-    doing('saving the same photo with dynamic lighting')
-    on = colours('14c-on')
-    say(f'Difference between left and right: {off:.0f} without, {on:.0f} with dynamic lighting')
+    doing('saving the same photo with Dynamic')
+    dynamic = colours('14c-dynamic')
+    doing('choosing Off')
+    start(demo=True)
+    home = ready()
+    tap('Light', home)
+    nodes = wait_for('Room light: Off', 'Close')
+    tap('Room light: Off', nodes)
+    nodes = wait_for("The avatar's own colours", 'Colour', 'Close')
+    picture('14d-off')
+    tap('Colour', nodes)
+    nodes = wait_for('Brightness', 'Warmth', 'Colour strength', 'Close')
+    picture('14e-colour')
+    tap('Close', nodes)
+    doing('saving the same photo with Off')
+    colours('14f-off')
+    apart = float(np.abs(np.asarray(heads[2], float) - np.asarray(heads[0], float)).mean())
+    say(f'Difference between left and right: {simple:.0f} with Simple, {dynamic:.0f} with Dynamic. Off and Simple are {apart:.1f} apart')
     from PIL import Image
-    both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '14d-off-and-on')
-    need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
-    return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
+    row = Image.new('RGB', (1350, 550))
+    for n, h in enumerate((heads[2], heads[0], heads[1])): row.paste(h, (450 * n, 0))
+    keep(row, '14g-off-simple-dynamic')
+    need(dynamic > simple + 40, f'the avatar hardly took on the light of the lamps ({simple:.0f} with Simple, {dynamic:.0f} with Dynamic)', 'with Dynamic the avatar is pink on the left and blue on the right')
+    need(apart > 4, f'Off looks the same as Simple ({apart:.1f} apart)', 'Off shows other colours than Simple')
+    return f'colour difference between the sides: {simple:.0f} with Simple, {dynamic:.0f} with Dynamic; Off and Simple {apart:.1f} apart'
 
 
 def test15():
