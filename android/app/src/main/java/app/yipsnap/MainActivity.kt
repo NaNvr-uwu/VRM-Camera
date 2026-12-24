@@ -261,7 +261,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else closePage(); opened.isNotEmpty() -> open(""); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -375,6 +375,11 @@ class MainActivity : ComponentActivity() {
     // ---------- your gallery ----------
     private data class Film(val uri: Uri, val ms: Long, val picture: Boolean, val id: Long, val added: Long) { val length get() = if (picture) "" else String.format(Locale.US, "%d:%02d", (ms + 500) / 60_000, (ms + 500) / 1000 % 60) }
     private var viewing = false // one of them is open
+    private var only = 0 // the filter: 0 shows everything, 1 videos, 2 pictures
+    private var picked: LinkedHashSet<Uri>? = null // what is selected; null while Multi-select is off
+    private var endMulti: () -> Unit = {}
+    private var shelf: android.widget.GridView? = null
+    private var spot = 0 to 0 // where the gallery was scrolled to
     private var films = emptyList<Film>()
     private val thumbs = Executors.newSingleThreadExecutor()
     private var player: android.media.MediaPlayer? = null
@@ -396,39 +401,103 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { films = found; galleryButton.show(first, found.firstOrNull()?.length ?: ""); then() } } }
     /** Looks again while the list is open, in case a video came or went without the app noticing. */
     private fun refreshPage() { val old = films; showGallery { if (page.visibility == View.VISIBLE && !viewing && films != old) galleryPage() } }
-    private fun closePage() { viewing = false; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
-    private fun header(title: String, first: View?) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(6), dp(8)); if (first != null) addView(first, LinearLayout.LayoutParams(-2, dp(44)))
-        addView(label(title, 24f, 700), LinearLayout.LayoutParams(0, -2, 1f)); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
+    private fun closePage() { viewing = false; only = 0; picked = null; endMulti = {}; shelf = null; spot = 0 to 0; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
+    private fun header(title: String, first: View?, extra: View? = null) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(if (first != null) 4 else 14), dp(8), dp(6), dp(8)); if (first != null) addView(first, dp(48), dp(48))
+        addView(label(title, 24f, 700).apply { gravity = Gravity.CENTER_VERTICAL; maxLines = 1; setAutoSizeTextTypeUniformWithConfiguration(14, 24, 1, android.util.TypedValue.COMPLEX_UNIT_SP) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        if (extra != null) addView(extra, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(4) }); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
+    private fun toGallery() = iconButton(Icon.BACK, "Back to the gallery") { galleryPage() }
+    private fun noteSpot() { shelf?.let { if (it.isAttachedToWindow && it.childCount > 0) spot = it.firstVisiblePosition to it.getChildAt(0).top - it.paddingTop } }
+    private fun disc(fill: Int, line: Int = 0) = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(fill); if (line != 0) setStroke(dp(2.5), line) }
+    /** The gallery: a filter, and Multi-select. Off, a tap opens an item; on, a tap selects it, and a bar with Delete and Share floats over the grid, which never moves. */
     private fun galleryPage() {
         if (coaching || stage.recorder != null || starting || count > 0 || editing) return
+        noteSpot(); shelf = null
         open(""); viewing = false; player?.release(); player = null; page.visibility = View.VISIBLE; camera.stop(); stage.forgetFrames(); deaf(); page.removeAllViews()
-        val list = films
-        val grid = android.widget.GridView(this).apply { numColumns = 3; horizontalSpacing = dp(8); verticalSpacing = dp(8); setPadding(dp(14), 0, dp(14), dp(14)); clipToPadding = false; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        fun wanted() = films.filter { only == 0 || it.picture == (only == 2) }
+        var list = wanted(); picked?.retainAll(list.map { it.uri }.toSet())
+        if (films.isEmpty()) {
+            picked = null; endMulti = {}
+            page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null))
+                addView(label("Videos and pictures you make here will show up in this place. You also find them in your phone's own gallery.", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }) })
+            return
+        }
+        /** Shows on one small picture whether it is selected. */
+        fun mark(v: FrameLayout, i: Int) {
+            val f = list.getOrNull(i) ?: return; val on = picked?.contains(f.uri) == true
+            v.getChildAt(3).visibility = if (on) View.VISIBLE else View.GONE
+            (v.getChildAt(4) as android.widget.ImageView).apply { visibility = if (picked != null) View.VISIBLE else View.GONE; background = disc(if (on) Style.accent else Color.argb(80, 0, 0, 0), -1); setImageDrawable(if (on) Icon(Icon.CHECK, dp(20), width = 3.4f).apply { setTint(Style.dark) } else null) }
+            v.contentDescription = (if (f.picture) "${i + 1}, picture" else "${i + 1}, video, ${f.length}") + if (on) ", selected" else ""
+        }
+        val grid = android.widget.GridView(this).apply { numColumns = 3; horizontalSpacing = dp(8); verticalSpacing = dp(8); setPadding(dp(14), 0, dp(14), dp(136)); clipToPadding = false; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) // the space below is always there, so the last row can move clear of the bar
             adapter = object : android.widget.BaseAdapter() {
                 override fun getCount() = list.size; override fun getItem(i: Int) = list[i]; override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, g: android.view.ViewGroup): View {
-                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); 
-                        addView(RoundImage(context, dp(14).toFloat()).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
+                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat())
+                        addView(RoundImage(context, dp(14).toFloat()).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1))
+                        addView(label("", 13f, 600).apply { background = Style.box(Color.argb(158, 0, 0, 0), dp(9).toFloat()); setPadding(dp(7), dp(1), dp(7), dp(1)) }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(7), dp(7), 0, 0) })
+                        addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER; background = disc(Color.argb(158, 0, 0, 0)); setImageDrawable(Icon(Icon.PLAY, dp(18), true)) }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(7), dp(7)) })
+                        addView(View(context).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(4), Style.accent) } }, FrameLayout.LayoutParams(-1, -1))
+                        addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) }) }
                     v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (g.width - dp(44)) / 3 * 16 / 9); val f = list[i]; val p = v.getChildAt(0) as android.widget.ImageView
-                    v.contentDescription = if (f.picture) "${i + 1}, picture" else "${i + 1}, video, ${f.length}"; (v.getChildAt(1) as TextView).text = f.length
+                    (v.getChildAt(1) as TextView).text = f.length; for (k in 1..2) v.getChildAt(k).visibility = if (f.picture) View.GONE else View.VISIBLE
+                    v.getChildAt(4).apply { animate().cancel(); alpha = 1f }; mark(v, i)
                     if (p.tag != f.uri) { p.tag = f.uri; p.setImageDrawable(null); thumbs.execute { val b = thumb(f, dp(120)); runOnUiThread { if (p.tag == f.uri) p.setImageBitmap(b) } } }
-                    return v } }
-            setOnItemClickListener { _, _, i, _ -> if (list[i].picture) look(list[i]) else play(list[i]) } }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null))
-            if (list.isEmpty()) addView(label("Videos and pictures you make here will show up in this place. You also find them in your phone's own gallery.", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }) else addView(grid, LinearLayout.LayoutParams(-1, 0, 1f)) })
+                    return v } } }
+        fun each(act: (FrameLayout, Int) -> Unit) { for (k in 0 until grid.childCount) act(grid.getChildAt(k) as FrameLayout, grid.firstVisiblePosition + k) }
+        val none = label("", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }
+        fun some() = films.filter { picked?.contains(it.uri) == true }
+        // the bar that floats over the grid
+        val number = label("", 15f, 600).apply { gravity = Gravity.CENTER_VERTICAL; ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE) }
+        val every = label("", 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), 0); paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG; isFocusable = true; asButton() }
+        val delete = pill("Delete") { discard(some()) }; val share = pill("Share", true) { handOver(some()) }
+        val far = dp(170).toFloat()
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; isClickable = true; elevation = dp(8).toFloat(); setPadding(dp(12), dp(2), dp(12), dp(12)); visibility = if (picked != null) View.VISIBLE else View.GONE
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(240, 24, 16, 20)); cornerRadius = dp(26).toFloat(); setStroke(dp(1), Color.argb(41, 255, 255, 255)) }
+            addView(LinearLayout(context).apply { setPadding(dp(6), 0, 0, 0); addView(number, LinearLayout.LayoutParams(0, -1, 1f)); addView(every, LinearLayout.LayoutParams(-2, -1)) }, LinearLayout.LayoutParams(-1, dp(44)))
+            addView(LinearLayout(context).apply { addView(delete, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); addView(share, LinearLayout.LayoutParams(0, dp(48), 1f)) }) }
+        fun tell() {
+            val n = picked?.size ?: return
+            number.text = if (n == 0) "Tap to select" else "$n selected"; every.text = if (n > 0 && n == list.size) "Unselect all" else "Select all"; every.visibility = if (list.isEmpty()) View.INVISIBLE else View.VISIBLE
+            for (v in arrayOf(delete, share)) { v.isEnabled = n > 0; v.alpha = if (n > 0) 1f else .4f }
+        }
+        lateinit var multi: TextView
+        fun light() { val on = picked != null; multi.isSelected = on; multi.setTextColor(if (on) Style.dark else -1); multi.background = Style.box(if (on) Style.accent else Style.firm, dp(24).toFloat(), if (on) Style.accent else Color.argb(180, 255, 255, 255), dp(1.5)) }
+        /** Turns Multi-select on or off. The bar glides and the circles fade; nothing else moves. */
+        fun turn(on: Boolean, first: Uri? = null) {
+            picked = if (on) LinkedHashSet<Uri>().apply { if (first != null) add(first) } else null; light(); bar.animate().cancel()
+            if (on) { tell(); if (bar.visibility != View.VISIBLE) { bar.translationY = far; bar.visibility = View.VISIBLE }; bar.animate().translationY(0f).setDuration(240).withEndAction(null).start(); each { v, i -> mark(v, i); v.getChildAt(4).apply { animate().cancel(); alpha = 0f; animate().alpha(1f).setDuration(240).start() } } }
+            else { bar.animate().translationY(far).setDuration(180).withEndAction { bar.visibility = View.GONE }.start(); each { v, i -> mark(v, i) } }
+        }
+        fun flick(i: Int) { val now = picked ?: return; val u = list[i].uri; if (!now.remove(u)) now.add(u); each { v, k -> if (k == i) mark(v, k) }; tell() }
+        multi = pill("Multi-select") { turn(picked == null) }.apply { setPadding(dp(12), 0, dp(12), 0) }
+        endMulti = { turn(false) }
+        every.setOnClickListener { picked?.let { now -> if (now.size == list.size) now.clear() else now.addAll(list.map { it.uri }) }; each(::mark); tell() }
+        grid.setOnItemClickListener { _, _, i, _ -> if (picked != null) flick(i) else if (list[i].picture) look(list[i]) else play(list[i]) }
+        grid.setOnItemLongClickListener { _, _, i, _ -> if (picked != null) flick(i) else turn(true, list[i].uri); true }
+        // the filter; what it hides is no longer selected, so nothing unseen can be deleted
+        val filter = LinearLayout(this).apply { background = Style.box(Color.argb(26, 255, 255, 255), dp(22).toFloat()); setPadding(dp(3), dp(3), dp(3), dp(3)) }
+        fun paintFilter() { for (i in 0 until filter.childCount) (filter.getChildAt(i) as TextView).apply { isSelected = i == only; setTextColor(if (i == only) Style.dark else -1); background = Style.box(if (i == only) Style.accent else Color.TRANSPARENT, dp(19).toFloat()) }
+            none.text = if (only == 1) "No videos here yet." else "No pictures here yet."; none.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE }
+        for ((i, t) in listOf("All", "Videos", "Pictures").withIndex()) filter.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; maxLines = 1; isFocusable = true; asButton(); setOnClickListener {
+            if (only == i) return@setOnClickListener
+            only = i; list = wanted(); picked?.retainAll(list.map { it.uri }.toSet()); (grid.adapter as android.widget.BaseAdapter).notifyDataSetChanged(); grid.setSelection(0); paintFilter(); tell() } }, LinearLayout.LayoutParams(0, -1, 1f))
+        light(); tell(); paintFilter()
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null, multi)); addView(filter, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(dp(14), 0, dp(14), dp(12)) }); addView(none); addView(grid, LinearLayout.LayoutParams(-1, 0, 1f)) })
+        page.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
+        shelf = grid; if (spot.first < list.size) grid.setSelectionFromTop(spot.first, spot.second)
     }
     /** Shows one picture. */
     private fun look(f: Film) {
-        page.removeAllViews(); viewing = true
+        noteSpot(); page.removeAllViews(); viewing = true
         val view = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; contentDescription = "Your picture" }
         thumbs.execute { try {
             val b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, f.uri)) { d, i, _ -> val k = 2048f / maxOf(i.size.width, i.size.height); if (k < 1) d.setTargetSize((i.size.width * k).toInt(), (i.size.height * k).toInt()) }
             runOnUiThread { view.setImageBitmap(b) }
         } catch (e: Exception) { runOnUiThread { android.widget.Toast.makeText(this, "This picture cannot be shown: ${e.message}", android.widget.Toast.LENGTH_LONG).show() } } }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", pill("Gallery") { galleryPage() })); addView(view, LinearLayout.LayoutParams(-1, 0, 1f)); addView(deleteAndShare(f)) })
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", toGallery())); addView(view, LinearLayout.LayoutParams(-1, 0, 1f)); addView(deleteAndShare(f)) })
     }
     private fun play(f: Film) {
-        page.removeAllViews(); viewing = true; val mp = android.media.MediaPlayer(); player = mp; var ready = false
+        noteSpot(); page.removeAllViews(); viewing = true; val mp = android.media.MediaPlayer(); player = mp; var ready = false
         val sign = android.widget.ImageView(this).apply { setImageDrawable(Icon(Icon.PLAY, dp(40), true)); scaleType = android.widget.ImageView.ScaleType.CENTER; background = Style.box(Color.argb(150, 0, 0, 0), dp(38).toFloat()); visibility = View.GONE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val view = android.view.TextureView(this); val at = bar("Position in the video"); val hold = FrameLayout(this)
         fun follow() { if (player !== mp) return; if (ready) at.progress = mp.currentPosition; at.postDelayed(::follow, 200) }
@@ -442,14 +511,32 @@ class MainActivity : ComponentActivity() {
             override fun onSurfaceTextureUpdated(t: android.graphics.SurfaceTexture) {} }
         at.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { if (user && ready) mp.seekTo(p.toLong(), android.media.MediaPlayer.SEEK_CLOSEST) }; override fun onStartTrackingTouch(b: SeekBar) {}; override fun onStopTrackingTouch(b: SeekBar) {} })
         hold.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)); hold.addView(sign, FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER)); hold.contentDescription = "Video. Tap to pause or play"; hold.setOnClickListener { flick() }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", pill("Gallery") { galleryPage() })); addView(hold, LinearLayout.LayoutParams(-1, 0, 1f)); addView(at, LinearLayout.LayoutParams(-1, dp(48)).apply { marginStart = dp(10); marginEnd = dp(10) })
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", toGallery())); addView(hold, LinearLayout.LayoutParams(-1, 0, 1f)); addView(at, LinearLayout.LayoutParams(-1, dp(48)).apply { marginStart = dp(10); marginEnd = dp(10) })
             addView(deleteAndShare(f)) })
     }
-    private fun deleteAndShare(f: Film) = LinearLayout(this).apply { setPadding(dp(14), dp(4), dp(14), dp(14)); val what = if (f.picture) "picture" else "video"
-        addView(pill("Delete") { android.app.AlertDialog.Builder(this@MainActivity).setTitle("Delete this $what?").setMessage("It is removed from your phone and cannot be brought back.").setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ -> player?.release(); player = null; try { contentResolver.delete(f.uri, null, null) } catch (e: Exception) { android.widget.Toast.makeText(this@MainActivity, "Could not delete it: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }; showGallery { if (page.visibility == View.VISIBLE) galleryPage() } }.show() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        addView(View(context), dp(10), 1)
-        addView(pill("Share", true) { try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(if (f.picture) "image/jpeg" else "video/mp4").putExtra(Intent.EXTRA_STREAM, f.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) } catch (_: Exception) {} }, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+    private fun deleteAndShare(f: Film) = LinearLayout(this).apply { setPadding(dp(14), dp(4), dp(14), dp(14))
+        addView(pill("Delete") { discard(listOf(f)) }, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); addView(pill("Share", true) { handOver(listOf(f)) }, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+    /** Asks once, then deletes all of these. */
+    private fun discard(those: List<Film>) {
+        if (those.isEmpty()) return
+        val n = those.size; val videos = those.count { !it.picture }; val pictures = n - videos
+        val what = listOf(videos to "video", pictures to "picture").filter { it.first > 0 }.joinToString(" and ") { (k, w) -> "$k $w" + if (k > 1) "s" else "" }
+        android.app.AlertDialog.Builder(this).setTitle(if (n == 1) "Delete this ${if (pictures == 1) "picture" else "video"}?" else "Delete $n items?")
+            .setMessage(if (n == 1) "It is removed from your phone and cannot be brought back." else "$what are removed from your phone and cannot be brought back.").setNegativeButton("Cancel", null)
+            .setPositiveButton(if (n == 1) "Delete" else "Delete $n") { _, _ -> player?.release(); player = null
+                if (!thumbs.isShutdown) thumbs.execute {
+                    var left = 0; var why: String? = null
+                    for (f in those) try { contentResolver.delete(f.uri, null, null) } catch (e: Exception) { left++; why = e.message }
+                    runOnUiThread { if (left > 0) android.widget.Toast.makeText(this, (if (n == 1) "Could not delete it" else "$left of $n could not be deleted") + ": $why", android.widget.Toast.LENGTH_LONG).show()
+                        showGallery { picked = null; if (page.visibility == View.VISIBLE) galleryPage() } } } }.show()
+    }
+    /** Hands these to another app. That app decides whether it takes several, or videos and pictures together. */
+    private fun handOver(those: List<Film>) {
+        if (those.isEmpty()) return
+        val kind = if (those.all { it.picture }) "image/jpeg" else if (those.none { it.picture }) "video/mp4" else "*/*"
+        val send = if (those.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, those[0].uri) else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(those.map { it.uri }))
+        try { startActivity(Intent.createChooser(send.setType(kind).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) } catch (e: Exception) { android.widget.Toast.makeText(this, "Could not share: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }
+    }
 
     private fun say(t: String, ms: Long = 0) { message.text = t; message.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE; quietUntil = SystemClock.uptimeMillis() + ms }
     private fun tick() {
