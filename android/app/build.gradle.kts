@@ -11,9 +11,9 @@ android {
     namespace = "app.vrmcamera"
     compileSdk = 36
     defaultConfig {
-        applicationId = "app.vrmcamera"
+        applicationId = "app.yipsnap"
         minSdk = 29; targetSdk = 36
-        versionCode = 14; versionName = "0.14"
+        versionCode = 15; versionName = "0.15"
         ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a") }
     }
     // Named here because the build tool otherwise looks elsewhere on GitHub and makes a new key every time.

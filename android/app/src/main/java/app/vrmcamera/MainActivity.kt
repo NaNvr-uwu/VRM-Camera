@@ -367,7 +367,7 @@ class MainActivity : ComponentActivity() {
     /** Looks up the videos this app has made and shows the newest one on the button. */
     private fun showVideos(then: () -> Unit = {}) { if (!thumbs.isShutdown) thumbs.execute {
         val found = ArrayList<Film>(); val m = android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        try { contentResolver.query(m, arrayOf("_id", "duration"), "relative_path LIKE ? AND is_pending = 0", arrayOf("DCIM/AvatarCamera%"), "date_added DESC, _id DESC")?.use { c -> while (c.moveToNext()) found += Film(android.content.ContentUris.withAppendedId(m, c.getLong(0)), c.getLong(1)) } } catch (_: Exception) {}
+        try { contentResolver.query(m, arrayOf("_id", "duration"), "relative_path LIKE ? AND is_pending = 0", arrayOf("DCIM/YipSnap%"), "date_added DESC, _id DESC")?.use { c -> while (c.moveToNext()) found += Film(android.content.ContentUris.withAppendedId(m, c.getLong(0)), c.getLong(1)) } } catch (_: Exception) {}
         val first = found.firstOrNull()?.let { thumb(it, dp(80)) }
         if (auto) android.util.Log.i("VIDEOS", "${found.size} in the list")
         runOnUiThread { films = found; videosButton.show(first, found.firstOrNull()?.let { time((it.ms + 500) / 1000) } ?: ""); then() } } }

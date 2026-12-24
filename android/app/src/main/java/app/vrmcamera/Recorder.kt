@@ -67,11 +67,11 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     private val written = longArrayOf(-1, -1)
 
     init {
-        val name = "Avatar_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
+        val name = "YipSnap_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"
         val r = context.contentResolver
         uri = r.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name); put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/AvatarCamera"); put(MediaStore.Video.Media.IS_PENDING, 1)
+            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/YipSnap"); put(MediaStore.Video.Media.IS_PENDING, 1)
         }) ?: throw IllegalStateException("the gallery did not accept a new video")
         try {
             file = r.openFileDescriptor(uri, "rw")!!
