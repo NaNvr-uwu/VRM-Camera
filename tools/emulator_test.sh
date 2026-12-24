@@ -24,5 +24,15 @@ F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); 
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
 # every panel of the new screen, and the list of videos
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 16; shot I; sleep 8; shot J; sleep 8; shot K; sleep 8; shot L; sleep 9; shot M; sleep 9; shot N
+# real touches: drag a slider, type a number, pull the panel down
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 12
+at() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /sdcard/u.xml | python3 -c "
+import sys,re
+for n in re.findall(r'<node [^>]*>',sys.stdin.read()):
+    if 'content-desc=\"$1\"' in n: a=list(map(int,re.findall(r'\d+',re.search(r'bounds=\"([^\"]*)',n)[1]))); print((a[0]+a[2])//2,(a[1]+a[3])//2); break"; }
+P=$(at Fit); echo "TOUCH fit $P"; adb shell input tap $P; sleep 3; S=$(at Size); N=$(at "Size, exact number"); C=$(at Close); echo "TOUCH size $S number $N close $C"
+set -- $S; adb shell input swipe $1 $2 $(($1+150)) $2 6000 & sleep 3; shot O; wait; sleep 1; echo "TOUCH after drag $(adb shell cat /sdcard/u.xml | wc -c)"
+adb shell input tap $N; sleep 2; adb shell input text 111; sleep 1; shot P; adb shell input keyevent 66; sleep 2; shot Q
+set -- $C; adb shell input swipe 400 $2 420 $(($2+500)) 300; sleep 2; shot R; [ -z "$(at Close)" ] && echo "TOUCH panel closed" || echo "TOUCH PANEL STILL OPEN"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

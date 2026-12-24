@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
             addView(flip, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginStart = dp(50); topMargin = 0 }) }
         quietOnes += listOf(left, right, flip, openVideo)
         // a clip instead of the camera
-        stills = LinearLayout(this).apply { background = Style.box(Style.firm, dp(12).toFloat(), -1, dp(2)); setPadding(dp(2), dp(2), dp(2), dp(2)); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND }
+        stills = LinearLayout(this).apply { background = Style.box(Style.firm, dp(12).toFloat(), -1, dp(2)); setPadding(dp(2), dp(2), dp(2), dp(2)); clipToOutline = true; outlineProvider = Style.round(dp(13).toFloat()) }
         place = bar("Moment in the video").apply { setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { clip?.stills?.getOrNull(p)?.let(stage::showStill); for (i in 0 until stills.childCount) stills.getChildAt(i).alpha = if (i == p) 1f else .5f }
             override fun onStartTrackingTouch(b: SeekBar) {}; override fun onStopTrackingTouch(b: SeekBar) {} }) }
@@ -299,8 +299,7 @@ class MainActivity : ComponentActivity() {
     private fun options(tab: String, body: LinearLayout) {
         fun row(name: String, note: String, end: View?, act: () -> Unit) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52); setPadding(dp(6), dp(4), dp(8), dp(4)); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat()); setOnClickListener { act() }
             addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(name, 15f).shadowed()); if (note.isNotEmpty()) addView(label(note, 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f)); if (end != null) addView(end) }.also { body.addView(it) }
-        fun toggle(name: String, note: String, on: Boolean, act: () -> Unit) { row(name, note, android.widget.Switch(this).apply { isChecked = on; isClickable = false; isFocusable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            thumbTintList = android.content.res.ColorStateList.valueOf(-1); trackTintList = android.content.res.ColorStateList.valueOf(if (on) Style.accent else Color.LTGRAY) }) { act(); fill() }.contentDescription = "$name, ${if (on) "on" else "off"}" }
+        fun toggle(name: String, note: String, on: Boolean, act: () -> Unit) { row(name, note, Knob(this, on).apply { layoutParams = LinearLayout.LayoutParams(dp(50), dp(30)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) { act(); fill() }.contentDescription = "$name, ${if (on) "on" else "off"}" }
         fun choice(name: String, note: String, now: String, act: () -> Unit) { row(name, note, label(now, 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { act(); fill() } }
         when (tab) {
             "Video" -> {
@@ -377,7 +376,7 @@ class MainActivity : ComponentActivity() {
             adapter = object : android.widget.BaseAdapter() {
                 override fun getCount() = list.size; override fun getItem(i: Int) = list[i]; override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, g: android.view.ViewGroup): View {
-                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); clipToOutline = true; outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); clipToOutline = true; outlineProvider = Style.round(dp(13).toFloat())
                         addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
                     v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (g.width - dp(44)) / 3 * 16 / 9); val f = list[i]; val p = v.getChildAt(0) as android.widget.ImageView
                     v.contentDescription = "Video ${i + 1}, ${time((f.ms + 500) / 1000)}"; (v.getChildAt(1) as TextView).text = time((f.ms + 500) / 1000)
@@ -425,6 +424,7 @@ class MainActivity : ComponentActivity() {
             problem.isNotEmpty() -> problem
             avatars.isEmpty() -> "Tap the round button to add your avatar's head file."
             page.visibility == View.VISIBLE -> ""
+            stage.recorder != null && s.shown == 0 -> ""
             s.shown == 0 -> "Starting the camera…"
             !s.face -> if (stage.hideLost) "No face found, picture hidden" else "No face found"
             else -> "" })

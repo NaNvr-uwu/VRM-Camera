@@ -38,6 +38,7 @@ object Style {
             Typeface.Builder(f).setFontVariationSettings("'wght' $weight").build()!!
         } catch (_: Throwable) { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
     }
+    fun round(r: Float) = object : android.view.ViewOutlineProvider() { override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, r) }
     fun box(fill: Int, radius: Float, line: Int = 0, width: Int = 0): Drawable =
         RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), GradientDrawable().apply { setColor(fill); cornerRadius = radius; if (width > 0) setStroke(width, line) }, GradientDrawable().apply { setColor(-1); cornerRadius = radius })
 }
@@ -134,6 +135,13 @@ class VideosButton(c: Context) : View(c) {
     }
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) .7f else 1f }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** The on and off sign at the end of a settings row. */
+@SuppressLint("ViewConstructor")
+class Knob(c: Context, private val on: Boolean) : View(c) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun onDraw(c: Canvas) { val h = height.toFloat(); p.color = if (on) Style.accent else Color.argb(90, 255, 255, 255); c.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, p); p.color = -1; c.drawCircle(if (on) width - h / 2 else h / 2, h / 2, h * .4f, p) }
 }
 
 /** A panel that can be pulled down to close it. */
