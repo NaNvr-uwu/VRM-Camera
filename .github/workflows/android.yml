@@ -96,9 +96,11 @@ jobs:
             [ "$i" = 110 ] && { echo "::error::The emulated phone did not start in time"; tail -40 /tmp/emulator.log | cut -c1-300; exit 1; }
             sleep 5
           done
+          adb shell settings put global hide_error_dialogs 1
           adb shell input keyevent 82
           for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0.0; done
-          sleep 10; echo "The phone is running Android $(adb shell getprop ro.build.version.release)"
+          sleep 30 # the home screen needs a moment on its first start
+          echo "The phone is running Android $(adb shell getprop ro.build.version.release)"
       # A failed test does not stop the others, so one run shows everything that is wrong.
       - name: "Test 1 of 9: The app opens and shows the test avatar"
         if: ${{ !cancelled() && steps.phone.outcome == 'success' }}

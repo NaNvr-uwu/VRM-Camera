@@ -45,8 +45,17 @@ def shell(command, check=True):
     return adb('shell', command, check=check)
 
 
+def clear_the_way():
+    """The slow emulated phone sometimes says that another app, such as its home screen, is not responding. That covers our app, so close the other one."""
+    for app in set(re.findall(r'Application Not Responding: ([\w.]+)', shell('dumpsys window windows', check=False))):
+        need(app != APP, 'the phone says that YipSnap is not responding')
+        say(f'Closed another app that did not respond: {app}')
+        shell(f'am force-stop {app}', check=False)
+
+
 def start(**extras):
     """Closes the app and starts it again. The extras switch on the app's own test helpers."""
+    clear_the_way()
     shell(f'am force-stop {APP}')
     words = ''.join(f' --e{"z" if isinstance(v, bool) else "i"} {k} {str(v).lower()}' for k, v in extras.items())
     out = shell(f'am start -W -n {APP}/.MainActivity{words}')
@@ -77,6 +86,7 @@ def screen():
     """Everything on the screen that has a text or a spoken name."""
     import xml.etree.ElementTree as E
     for _ in range(4):
+        clear_the_way()
         shell('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml', check=False)
         text = shell('cat /sdcard/u.xml', check=False)
         try:
@@ -142,7 +152,6 @@ def fetch(name, to):
 # ---------- the tests ----------
 def test1():
     from check_video import shows_test_head
-    shell('settings put global hide_error_dialogs 1')
     adb('install', '-g', '/tmp/apps/emulator.apk')
     start()
     find('Add avatar', seconds=60)
@@ -183,7 +192,7 @@ def test3():
     time.sleep(6); picture('3a-opening')
     began = time.time(); told = 0
     while 'making' not in (line := log('AVATAR')):
-        need('clip failed' not in line, f'the video could not be made: {line[-300:]}')
+        need('clip failed' not in line, f'the video could not be made: {line[line.index('clip failed'):][:300]}')
         need(time.time() < began + 480, 'the video was not finished after 8 minutes')
         if time.time() - began > told + 30:
             told += 30; say(f'Still working, {told} s so far (usually about 3 minutes)')
@@ -355,6 +364,8 @@ def run(n):
     adb('logcat', '-b', 'all', '-c', check=False)
     wrong = text = ''
     try:
+        if n > 1:  # every test can run by itself, even if test 1 did not get this far
+            adb('push', '/tmp/head.glb', f'{FILES}/head.glb')
         text = globals()[f'test{n}']()
     except (Wrong, ValueError) as e:
         wrong = str(e)
@@ -369,7 +380,7 @@ def run(n):
         except Exception:
             pass
         say('::group::What the app wrote last')
-        say('\n'.join(l[-700:] for l in adb('logcat', '-d', '-s', 'AVATAR', 'VIDEOS', check=False).splitlines()[-40:]))
+        say('\n'.join(l[-700:] for l in adb('logcat', '-d', '-s', 'AVATAR', 'VIDEOS', check=False).splitlines()[-8:]))
         say('::endgroup::')
     wrong = ' '.join(wrong.split())
     note('failed' if wrong else 'passed', wrong or text)
