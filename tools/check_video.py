@@ -1,19 +1,45 @@
-"""Prints what is inside a recorded video and saves one picture from its middle."""
-import av, sys
-c = av.open(sys.argv[1]); v = c.streams.video[0]; sound = c.streams.audio
-t = [float(p.pts * p.time_base) for p in c.demux(v) if p.pts is not None]
-c.seek(0); a = [float(p.pts * p.time_base) for p in c.demux(sound[0]) if p.pts is not None] if sound else []
-gaps = [y - x for x, y in zip(sorted(t), sorted(t)[1:])]
-print('VIDEO', v.codec_context.name, v.width, 'x', v.height, len(t), 'pictures from', round(min(t), 3), 'to', round(max(t), 3), 'longest gap', round(max(gaps or [0]), 3), '| sound', len(a), 'pieces', (round(min(a), 3), round(max(a), 3)) if a else 'none')
-if len(a) < 20 or max(a) < max(t) * .7: sys.exit('THE VIDEO HAS NO PROPER SOUND')
-c = av.open(sys.argv[1]); f = list(c.decode(video=0)); f[len(f) // 2].to_image().save(sys.argv[2])
-# A black or flat picture means the drawing never reached the video.
-from PIL import ImageStat
-for k in (0, len(f) // 2, len(f) - 1):
-    st = ImageStat.Stat(f[k].to_image().convert('L')); print('PICTURE', k, 'brightness', round(st.mean[0]), 'contrast', round(st.stddev[0]))
-    if st.mean[0] < 12 or st.stddev[0] < 4: sys.exit('THE VIDEO IS BLACK OR EMPTY')
-# How much fine detail each part of the video has: blurred pictures have almost none.
+"""Looks inside a finished video: length, picture and sound. Raises ValueError in plain words if something is wrong."""
+import av
 import numpy as np
-def fine(k): g = np.asarray(f[k].to_image().convert('L'), float); return round(float(np.abs(np.diff(g, axis=1)).mean()), 2)
-print('DETAIL', [fine(k) for k in range(0, len(f), max(1, len(f) // 18))])
-if len(sys.argv) > 3: f[int(sys.argv[3])].to_image().save(sys.argv[2])
+
+
+def times(path, kind):
+    with av.open(path) as c:
+        streams = [s for s in c.streams if s.type == kind]
+        return sorted(float(p.pts * p.time_base) for p in c.demux(streams[0]) if p.pts is not None) if streams else []
+
+
+def detail(picture):
+    """How much fine detail a picture has; a blurred one has almost none."""
+    return float(np.abs(np.diff(np.asarray(picture.convert('L'), float), axis=1)).mean())
+
+
+def check(path, seconds):
+    """Returns every picture of the video. The video must last at least the given number of seconds."""
+    pictures, sound = times(path, 'video'), times(path, 'audio')
+    if not pictures:
+        raise ValueError('the video has no pictures')
+    with av.open(path) as c:
+        size = f'{c.streams.video[0].width} x {c.streams.video[0].height}'
+        frames = [f.to_image() for f in c.decode(video=0)]
+    print(f'Video: {size}, {len(pictures)} pictures, {pictures[-1]:.1f} s long. Sound: {len(sound)} pieces, ends at {sound[-1] if sound else 0:.1f} s.')
+    if pictures[-1] < seconds:
+        raise ValueError(f'the video is only {pictures[-1]:.1f} s long, expected at least {seconds} s')
+    if len(sound) < 20 or sound[-1] < pictures[-1] * .7:
+        raise ValueError('the video has no proper sound')
+    for name, f in (('first', frames[0]), ('middle', frames[len(frames) // 2]), ('last', frames[-1])):
+        g = np.asarray(f.convert('L'), float)
+        print(f'The {name} picture: brightness {g.mean():.0f}, contrast {g.std():.0f}')
+        if g.mean() < 12 or g.std() < 4:
+            raise ValueError(f'the {name} picture of the video is black or empty')
+    return frames
+
+
+def shows_test_head(picture):
+    """The test head is an egg with orange and cream squares. Looks for both colours in the middle of the picture."""
+    a = np.asarray(picture.convert('RGB')).astype(int)
+    r, g, b = np.moveaxis(a[len(a) // 4:int(len(a) * .62)], 2, 0)
+    orange = ((r > 210) & (g > 90) & (g < 150) & (b < 100)).mean() * 100
+    cream = ((r > 235) & (g > 220) & (b > 150) & (b < 215) & (r - b > 25)).mean() * 100
+    print(f'Test head: {orange:.1f} % orange, {cream:.1f} % cream (at least 3 % each)')
+    return orange >= 3 and cream >= 3

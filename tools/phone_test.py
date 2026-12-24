@@ -1,0 +1,409 @@
+"""The tests on the emulated phone. Every test is one step of the build:
+  python3 tools/phone_test.py 1        runs test 1
+  python3 tools/phone_test.py results  writes the table with all results
+  python3 tools/phone_test.py pictures prints the test pictures into the log (lines "SHOT name base64")
+The names below are also the names of the steps in .github/workflows/android.yml."""
+import base64, functools, glob, io, json, os, re, subprocess, sys, time
+
+APP = 'app.yipsnap'
+FILES = f'/sdcard/Android/data/{APP}/files'
+VIDEOS = '/sdcard/DCIM/YipSnap'
+OUT = '/tmp/test-pictures'
+RESULTS = '/tmp/test-results'
+NAMES = {
+    1: 'The app opens and shows the test avatar',
+    2: 'Record a video, check picture and sound',
+    3: 'Put the avatar on an existing video',
+    4: 'Open every panel and play a video',
+    5: "Every saved video is in the app's list",
+    6: 'Drag a slider, type a number, close the panel',
+    7: 'Each avatar keeps its own sliders, and copying works',
+    8: 'Replacing an avatar file keeps its sliders',
+    9: 'Name, icon and version are right',
+}
+say = functools.partial(print, flush=True)
+
+
+class Wrong(Exception):
+    """What went wrong, in plain words."""
+
+
+def need(ok, wrong):
+    if not ok:
+        raise Wrong(wrong)
+
+
+# ---------- talking to the phone ----------
+def adb(*args, binary=False, check=True):
+    r = subprocess.run(['adb', *map(str, args)], capture_output=True, timeout=120)
+    if check and r.returncode:
+        raise Wrong(f'the phone refused "{" ".join(map(str, args))[:120]}": {(r.stderr or r.stdout).decode(errors="replace").strip()[-300:]}')
+    return r.stdout if binary else r.stdout.decode(errors='replace').replace('\r', '')
+
+
+def shell(command, check=True):
+    return adb('shell', command, check=check)
+
+
+def start(**extras):
+    """Closes the app and starts it again. The extras switch on the app's own test helpers."""
+    shell(f'am force-stop {APP}')
+    words = ''.join(f' --e{"z" if isinstance(v, bool) else "i"} {k} {str(v).lower()}' for k, v in extras.items())
+    out = shell(f'am start -W -n {APP}/.MainActivity{words}')
+    need('Error' not in out, f'the app did not start: {out.strip()[-300:]}')
+
+
+def log(tag):
+    """The last line the app wrote under this name."""
+    lines = [l for l in adb('logcat', '-d', '-s', tag).splitlines() if l and not l.startswith('---')]
+    return lines[-1] if lines else ''
+
+
+def picture(name):
+    """Takes a picture of the screen and keeps it."""
+    from PIL import Image
+    p = Image.open(io.BytesIO(adb('exec-out', 'screencap', '-p', binary=True))).convert('RGB')
+    keep(p, name)
+    return p
+
+
+def keep(p, name):
+    os.makedirs(OUT, exist_ok=True)
+    p.convert('RGB').save(f'{OUT}/{name}.jpg', quality=80)
+    say(f'Picture: {name}.jpg')
+
+
+def screen():
+    """Everything on the screen that has a text or a spoken name."""
+    import xml.etree.ElementTree as E
+    for _ in range(4):
+        shell('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml', check=False)
+        text = shell('cat /sdcard/u.xml', check=False)
+        try:
+            nodes = [n.attrib for n in E.fromstring(text[text.index('<?xml'):].encode()).iter('node')]
+        except (ValueError, E.ParseError):
+            time.sleep(1)
+            continue
+        for n in nodes:
+            n['box'] = tuple(map(int, re.findall(r'-?\d+', n['bounds'])))
+        return nodes
+    raise Wrong('the screen could not be read')
+
+
+def look(name, kind='', nodes=None):
+    """Finds something on the screen by its text or spoken name; a * at the end stands for any ending."""
+    fits = (lambda t: t.startswith(name[:-1])) if name.endswith('*') else (lambda t: t == name)
+    return next((n for n in (screen() if nodes is None else nodes) if (fits(n['text']) or fits(n['content-desc'])) and n['class'].endswith(kind)), None)
+
+
+def find(name, kind='', seconds=25):
+    end = time.time() + seconds
+    while True:
+        n = look(name, kind)
+        if n:
+            return n
+        need(time.time() < end, f'"{name}" is not on the screen')
+        time.sleep(1)
+
+
+def tap(name, hold=False, seconds=25):
+    a, b, c, d = find(name, seconds=seconds)['box']
+    x, y = (a + c) // 2, (b + d) // 2
+    shell(f'input swipe {x} {y} {x} {y} 1200' if hold else f'input tap {x} {y}')
+    say(f'{"Held" if hold else "Tapped"} "{name}"')
+    time.sleep(2)
+
+
+def ready():
+    """Waits until the camera picture is there and an avatar is loaded."""
+    find('Avatar: *', seconds=60)
+    time.sleep(4)
+
+
+def size():
+    return float(find('Size, exact number')['text'])
+
+
+def type_size(number):
+    tap('Size, exact number')
+    shell(f'input text {number}')
+    time.sleep(1)
+
+
+def videos():
+    return sorted(shell(f'ls {VIDEOS}', check=False).split()) if shell(f'[ -d {VIDEOS} ] && echo yes', check=False).strip() else []
+
+
+def fetch(name, to):
+    adb('pull', f'{VIDEOS}/{name}', to)
+    return to
+
+
+# ---------- the tests ----------
+def test1():
+    from check_video import shows_test_head
+    shell('settings put global hide_error_dialogs 1')
+    adb('install', '-g', '/tmp/apps/emulator.apk')
+    start()
+    find('Add avatar', seconds=60)
+    picture('1a-first-start')
+    adb('push', '/tmp/head.glb', f'{FILES}/head.glb')
+    start(demo=True, ear=True)
+    ready()
+    time.sleep(8)
+    need(shows_test_head(picture('1b-test-avatar')), 'the test avatar is not visible')
+    heard = re.search(r' ear (\d+) (.*?) voice ', log('AVATAR'))
+    need(heard and int(heard[1]) > 0 and heard[2] == 'null', f'the live microphone does not work: {heard and heard[0]}')
+    return 'avatar visible, live microphone hears'
+
+
+def test2():
+    from check_video import check, shows_test_head
+    before = videos()
+    start(demo=True, hd=True, wait=10, record=14)  # starts recording by itself after 8 s and a countdown of 10 s
+    time.sleep(13); picture('2a-countdown')
+    time.sleep(14); picture('2b-recording')
+    end = time.time() + 60
+    while not (new := [v for v in videos() if v not in before]):
+        need(time.time() < end, f'no video was saved. {log("AVATAR")[-300:]}')
+        time.sleep(2)
+    time.sleep(4)
+    frames = check(fetch(new[-1], '/tmp/recording.mp4'), 6)
+    keep(frames[len(frames) // 2], '2c-from-the-recording')
+    need(shows_test_head(frames[len(frames) // 2]), 'the avatar is missing in the recorded video')
+    return 'picture, sound and avatar are in the video'
+
+
+def test3():
+    from check_video import check, detail
+    before = videos()
+    subprocess.run([sys.executable, 'tools/make_test_clip.py', '/tmp/clip.mp4'], check=True, timeout=240)
+    adb('push', '/tmp/clip.mp4', f'{FILES}/clip.mp4')
+    start(auto=True, hd=False, clip=True)
+    time.sleep(6); picture('3a-opening')
+    began = time.time(); told = 0
+    while 'making' not in (line := log('AVATAR')):
+        need('clip failed' not in line, f'the video could not be made: {line[-300:]}')
+        need(time.time() < began + 480, 'the video was not finished after 8 minutes')
+        if time.time() - began > told + 30:
+            told += 30; say(f'Still working, {told} s so far (usually about 3 minutes)')
+        time.sleep(5)
+    time.sleep(3); picture('3b-finished')
+    say(line[line.index(' last ') + 1:])
+    new = [v for v in videos() if v not in before]
+    need(new, 'the finished video was not saved')
+    frames = check(fetch(new[-1], '/tmp/clip-done.mp4'), 5)
+    keep(frames[20], '3c-face-visible'); keep(frames[85], '3d-face-covered')
+    found = re.search(r'face in (\d+) of (\d+)', line)
+    need(found and int(found[1]) >= 100, f'the face was found too rarely: {found and found[0]}')
+    need(frames[0].width < frames[0].height, 'the sideways video was not turned upright')
+    # The face in the test clip is covered in pictures 60 to 110. There the app has to blur, so nobody shows by accident.
+    clear, hidden = detail(frames[20]), detail(frames[85])
+    say(f'Fine detail: {clear:.1f} with the face visible, {hidden:.1f} with the face lost')
+    need(hidden < clear / 3, 'the picture was not blurred while the face was lost')
+    return f'{found[0]} pictures, blurred while the face was lost'
+
+
+def test4():
+    start(demo=True, wait=3)
+    ready()
+    for n, (button, tab, inside) in enumerate((('Fit', 'Position', 'Size'), ('Face', 'Mouth', 'Mouth open'), ('Light', 'Room', 'Match room'), ('Settings', 'Video', 'Quality*'))):
+        tap(button); tap(tab)
+        find(inside)
+        picture(f'4{"abcd"[n]}-{button.lower()}')
+        tap('Close')
+    tap('Avatar: *'); find('Avatars'); picture('4e-avatars'); tap('Close')
+    tap('Your videos'); find('Video 1, *'); picture('4f-videos')
+    tap('Video 1, *'); find('Share'); time.sleep(3); picture('4g-playing')
+    return 'Fit, Face, Light, Settings, Avatars and Your videos'
+
+
+def test5():
+    start(demo=True)
+    ready()
+    tap('Your videos')
+    find('Your videos')
+    time.sleep(2)
+    listed = [n for n in screen() if re.match(r'Video \d+, ', n['content-desc'])]
+    files = videos()
+    picture('5-list')
+    say(f'On the phone: {len(files)}, in the app: {len(listed)}')
+    need(files, 'there is no video on the phone, because no earlier test saved one')
+    need(len(files) == len(listed), f'{len(files)} videos are on the phone, but the app lists {len(listed)}')
+    return f'{len(listed)} of {len(files)} videos listed'
+
+
+def test6():
+    start(demo=True, twin=True)  # adds a second avatar called "Second" with size 140
+    find('Avatar: Second. Change', seconds=60)
+    time.sleep(3)
+    tap('Fit')
+    before = size()
+    need(before == 140, f'the size should start at 140, but it is {before:g}')
+    a, b, c, d = find('Size', 'SeekBar')['box']
+    edge = 37  # the slider's own margin, 14 dp on this phone
+    at = lambda v: int(a + edge + (c - a - 2 * edge) * (v - 60) / 100)  # the slider goes from 60 to 160
+    drag = subprocess.Popen(['adb', 'shell', f'input swipe {at(140)} {(b + d) // 2} {at(80)} {(b + d) // 2} 5000'])
+    time.sleep(3); picture('6a-dragging')
+    drag.wait(60); time.sleep(1)
+    after = size()
+    say(f'Dragged from 140 towards 80, now at {after:g}')
+    need(abs(after - 80) <= 6, f'the slider was dragged to 80, but the size is {after:g}')
+    type_size(111); picture('6b-typing')
+    shell('input keyevent 66'); time.sleep(2)
+    need(size() == 111, f'111 was typed, but the size is {size():g}')
+    picture('6c-typed')
+    x1, y1, x2, y2 = find('Close')['box']
+    shell(f'input swipe 400 {(y1 + y2) // 2} 420 {(y1 + y2) // 2 + 500} 300'); time.sleep(2)
+    picture('6d-closed')
+    need(not look('Close'), 'the panel did not close when it was pulled down')
+    return 'dragged, typed and pulled down'
+
+
+def use(name):
+    tap('Avatar: *')
+    nodes = screen()
+    if look(f'{name}, in use', nodes=nodes) is None:
+        tap(name)
+        time.sleep(5)
+    if look('Close'):
+        tap('Close')
+    find(f'Avatar: {name}. Change')
+
+
+def size_of(name):
+    use(name); tap('Fit'); n = size(); tap('Close')
+    say(f'Size of {name}: {n:g}')
+    return n
+
+
+def test7():
+    start(demo=True)
+    ready()
+    first = size_of('Avatar 1')
+    wanted = 120 if first != 120 else 130
+    use('Second'); tap('Fit'); type_size(wanted); shell('input keyevent 66'); time.sleep(2); tap('Close')
+    need(size_of('Second') == wanted, 'the second avatar lost its size')
+    need(size_of('Avatar 1') == first, "the first avatar's size changed together with the second")
+    tap('Avatar: *'); picture('7a-avatars')
+    tap('Avatar 1, in use', hold=True); picture('7b-menu')
+    tap('Copy settings from…'); tap('Second'); picture('7c-question')
+    tap('Copy' if look('Copy') else 'COPY')
+    if look('Close'):
+        tap('Close')
+    need(size_of('Avatar 1') == wanted, 'the settings were not copied')
+    return 'own sizes kept, copying works'
+
+
+def heads():
+    """When each avatar file was last written."""
+    return shell(f"su 0 sh -c 'stat -c %Y:%n /data/data/{APP}/files/avatars/*.glb'").split()
+
+
+def test8():
+    from check_video import shows_test_head
+    start(demo=True)
+    ready()
+    use('Avatar 1')
+    before, files = size_of('Avatar 1'), heads()
+    start(demo=True, swap=True)  # replaces the file of the avatar in use after 6 s; Android's file picker is not part of this
+    ready()
+    end = time.time() + 40
+    while heads() == files:
+        need(time.time() < end, 'the avatar file was not replaced')
+        time.sleep(2)
+    time.sleep(3)
+    need(len(heads()) == len(files), 'replacing the file changed the number of avatars')
+    need(size_of('Avatar 1') == before, 'the sliders changed when the file was replaced')
+    need(shows_test_head(picture('8-new-file')), 'the avatar is not visible after its file was replaced')
+    return "file replaced, sliders kept (without Android's file picker)"
+
+
+def test9():
+    import numpy as np
+    wanted = re.search(r'versionCode = (\d+); versionName = "([^"]+)"', open('android/app/build.gradle.kts').read())
+    info = shell(f'dumpsys package {APP}')
+    found = re.search(r'versionCode=(\d+)', info)[1], re.search(r'versionName=(\S+)', info)[1]
+    need(found == wanted.groups(), f'the phone shows version {found}, expected {wanted.groups()}')
+    shell(f'am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{APP}')
+    nodes_until = time.time() + 30
+    while look('YipSnap', nodes=(nodes := screen())) is None:
+        need(time.time() < nodes_until, 'the phone does not show the name YipSnap')
+    p = picture('9-name-and-icon')
+    icon = next((n for n in nodes if n['resource-id'].endswith('entity_header_icon')), None)
+    need(icon, 'the phone shows no icon')
+    r, g, b = np.moveaxis(np.asarray(p.crop(icon['box'])).astype(int), 2, 0)
+    gold = ((r > 200) & (g > 130) & (b < 120)).mean() * 100
+    say(f'Icon: {gold:.0f} % of it is gold')
+    need(gold > 4, 'the icon is not the golden star')
+    return f'YipSnap {found[1]}, golden star'
+
+
+# ---------- running and reporting ----------
+def crashes():
+    """Crash reports of the app since this test began."""
+    text = adb('logcat', '-b', 'crash', '-d', check=False)
+    return text if re.search(rf'(Process: |>>> |name: ){re.escape(APP)}', text) else ''
+
+
+def run(n):
+    os.makedirs(RESULTS, exist_ok=True)
+    note = lambda result, text: json.dump({'result': result, 'text': text, 'seconds': round(time.time() - began)}, open(f'{RESULTS}/{n}.json', 'w'))
+    began = time.time()
+    note('did not finish', '')
+    say(f'Test {n} of {len(NAMES)}: {NAMES[n]}')
+    adb('logcat', '-b', 'all', '-c', check=False)
+    wrong = text = ''
+    try:
+        text = globals()[f'test{n}']()
+    except (Wrong, ValueError) as e:
+        wrong = str(e)
+    except Exception as e:  # a fault in the test itself also counts as failed
+        import traceback; traceback.print_exc()
+        wrong = f'the test itself broke: {type(e).__name__}: {e}'
+    if crash := crashes():
+        say(crash[-6000:]); wrong = 'the app crashed' + (f'; {wrong}' if wrong else '')
+    if wrong:
+        try:
+            picture(f'{n}-when-it-failed')
+        except Exception:
+            pass
+        say('::group::What the app wrote last')
+        say('\n'.join(l[-700:] for l in adb('logcat', '-d', '-s', 'AVATAR', 'VIDEOS', check=False).splitlines()[-40:]))
+        say('::endgroup::')
+    wrong = ' '.join(wrong.split())
+    note('failed' if wrong else 'passed', wrong or text)
+    say(f'::error title=Test {n} of {len(NAMES)} failed::{NAMES[n]}: {wrong}' if wrong else f'PASSED: {text}')
+    return 1 if wrong else 0
+
+
+def results():
+    version = re.search(r'versionName = "([^"]+)"', open('android/app/build.gradle.kts').read())[1]
+    rows, good = [], 0
+    for n, name in NAMES.items():
+        try:
+            r = json.load(open(f'{RESULTS}/{n}.json'))
+        except OSError:
+            r = {'result': 'not run', 'text': '', 'seconds': 0}
+        good += r['result'] == 'passed'
+        cell = r['text'].replace('|', '/').replace('<', '&lt;')
+        rows.append(f"| {n} | {name} | {'✅' if r['result'] == 'passed' else '❌'} {r['result']} | {cell} | {r['seconds'] // 60}:{r['seconds'] % 60:02} |")
+    text = '\n'.join([f'## YipSnap {version}: {good} of {len(NAMES)} tests passed', '', '| | Test | Result | Details | Time |', '|---|---|---|---|---|', *rows, '',
+                      'An emulated phone cannot show how smooth the app runs on a real one. The pictures taken during the tests are in "test-pictures" further down this page.', ''])
+    say(text)
+    if path := os.environ.get('GITHUB_STEP_SUMMARY'):
+        open(path, 'a').write(text)
+
+
+def pictures():
+    from PIL import Image
+    for f in sorted(glob.glob(f'{OUT}/*.jpg')):
+        p = Image.open(f); p.thumbnail((360, 800)); b = io.BytesIO(); p.save(b, 'JPEG', quality=55)
+        t = base64.b64encode(b.getvalue()).decode()
+        for k in range(0, len(t), 3000):
+            say('SHOT', os.path.basename(f)[:-4], t[k:k + 3000])
+
+
+if __name__ == '__main__':
+    what = sys.argv[1]
+    sys.exit(results() if what == 'results' else pictures() if what == 'pictures' else run(int(what)))

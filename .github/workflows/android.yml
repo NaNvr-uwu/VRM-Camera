@@ -1,22 +1,27 @@
 name: Build YipSnap
+# An empty name means GitHub shows the title of the commit.
+run-name: ${{ github.ref != 'refs/heads/main' && 'Trial run, nothing is published' || '' }}
 on:
   push:
     branches: [main]
     paths: ['android/**', 'tools/**', '.github/workflows/android.yml']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
+    name: 1. Build the app
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Get the code
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       # The same signing key every time, so a new version installs over the old one.
       # It comes from the repository secrets. Without it the build stops; it never makes a new key.
-      - name: Fetch the signing key
+      - name: Check the signing key
         env: { KEY: '${{ secrets.SIGNING_KEY }}', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
         run: |
           [ -n "$KEY" ] && [ -n "$SIGNING_PASSWORD" ] || { echo "::error::The secrets SIGNING_KEY and SIGNING_PASSWORD are missing"; exit 1; }
@@ -25,44 +30,139 @@ jobs:
           name=$(keytool -list -keystore "$RUNNER_TEMP/signing.p12" -storepass:env SIGNING_PASSWORD 2>/dev/null | sed -n 's/, .*PrivateKeyEntry.*//p')
           [ -n "$name" ] || { echo "::error::The signing key cannot be opened with SIGNING_PASSWORD"; exit 1; }
           echo "SIGNING_ALIAS=$name" >> "$GITHUB_ENV"
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up the build tool
+        uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.14.3' }
-      - name: Build for an emulated phone
+      - name: Build the app for the emulated phone
         working-directory: android
         env: { SIGNING_FILE: '${{ runner.temp }}/signing.p12', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
-        run: gradle :app:assembleRelease -Pabi=x86_64 --no-daemon && cp app/build/outputs/apk/release/app-release.apk /tmp/emulator.apk
-      - name: Build for real phones
+        run: mkdir -p /tmp/apps && gradle :app:assembleRelease -Pabi=x86_64 --no-daemon && cp app/build/outputs/apk/release/app-release.apk /tmp/apps/emulator.apk
+      - name: Build the app for real phones
         working-directory: android
         env: { SIGNING_FILE: '${{ runner.temp }}/signing.p12', SIGNING_PASSWORD: '${{ secrets.SIGNING_PASSWORD }}' }
-        run: gradle :app:assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk ../yipsnap.apk
+        run: gradle :app:assembleRelease --no-daemon && cp app/build/outputs/apk/release/app-release.apk /tmp/apps/yipsnap.apk
       - name: Remove the signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/signing.p12"
       # The fingerprint is public: it is part of every APK. A different one would not install over the old version.
-      - name: Check the certificate
+      - name: Check the signature
         env: { EXPECTED: 'd2790790d6eb9b25d2eb974e7e4f786035d957b441a79b2efcfb1e5aea8fd39b' }
         run: |
           tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$tool" verify --print-certs yipsnap.apk > /tmp/certs.txt && cat /tmp/certs.txt || { cat /tmp/certs.txt; echo "::error::The signature is not valid"; exit 1; }
+          "$tool" verify --print-certs /tmp/apps/yipsnap.apk > /tmp/certs.txt && cat /tmp/certs.txt || { cat /tmp/certs.txt; echo "::error::The signature is not valid"; exit 1; }
           # Versions of the tool word these lines differently, so only the end of the line counts.
           found=$(sed -nE 's/.*certificate SHA-256 digest: ([0-9a-f]{64}).*/\1/p' /tmp/certs.txt | sort -u)
           [ -n "$found" ] && [ "$found" = "$EXPECTED" ] || { echo "::error::The app is signed with the wrong key"; exit 1; }
-      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Run it on an emulated phone
-        timeout-minutes: 16
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          force-avd-creation: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front emulated -camera-back virtualscene
-          disable-animations: true
-          script: bash tools/emulator_test.sh
-      - name: Offer the APK as a download
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Hand the app to the tests
+        uses: actions/upload-artifact@v4
+        with: { name: apps, path: "/tmp/apps", retention-days: 3, if-no-files-found: error }
+
+  test:
+    name: 2. Test on an emulated phone
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+      - name: Get the app from stage 1
+        uses: actions/download-artifact@v4
+        with: { name: apps, path: /tmp/apps }
+      - name: Prepare the test tools and the test head
+        run: |
+          pip install -q pillow av numpy scikit-image imageio-ffmpeg
+          python3 tools/make_test_head.py /tmp/head.glb
+      - name: Download the emulated phone
+        run: |
+          # Lets the emulator use the processor directly; without this it is far too slow.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"; export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          for d in platform-tools emulator; do echo "$ANDROID_HOME/$d" >> "$GITHUB_PATH"; done
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"; image='system-images;android-34;google_apis;x86_64'
+          (yes || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install platform-tools emulator "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --force -n test --package "$image" --device pixel_6
+          printf 'hw.cpu.ncore=2\n' >> "$ANDROID_AVD_HOME/test.avd/config.ini"
+      # The phone keeps running in the background, so that every test can be a step of its own.
+      - name: Start the emulated phone
+        id: phone
+        timeout-minutes: 10
+        run: |
+          nohup emulator -port 5554 -avd test -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-front emulated -camera-back virtualscene > /tmp/emulator.log 2>&1 &
+          for i in $(seq 110); do
+            [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            kill -0 $! 2>/dev/null || { echo "::error::The emulated phone stopped while starting"; tail -40 /tmp/emulator.log | cut -c1-300; exit 1; }
+            [ "$i" = 110 ] && { echo "::error::The emulated phone did not start in time"; tail -40 /tmp/emulator.log | cut -c1-300; exit 1; }
+            sleep 5
+          done
+          adb shell input keyevent 82
+          for s in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $s 0.0; done
+          sleep 10; echo "The phone is running Android $(adb shell getprop ro.build.version.release)"
+      # A failed test does not stop the others, so one run shows everything that is wrong.
+      - name: "Test 1 of 9: The app opens and shows the test avatar"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 1
+      - name: "Test 2 of 9: Record a video, check picture and sound"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 2
+      - name: "Test 3 of 9: Put the avatar on an existing video"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python3 tools/phone_test.py 3
+      - name: "Test 4 of 9: Open every panel and play a video"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 4
+      - name: "Test 5 of 9: Every saved video is in the app's list"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 5
+      - name: "Test 6 of 9: Drag a slider, type a number, close the panel"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 6
+      - name: "Test 7 of 9: Each avatar keeps its own sliders, and copying works"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 7
+      - name: "Test 8 of 9: Replacing an avatar file keeps its sliders"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 8
+      - name: "Test 9 of 9: Name, icon and version are right"
+        if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
+        timeout-minutes: 6
+        run: python3 tools/phone_test.py 9
+      - name: Write the table of results
+        if: ${{ !cancelled() }}
+        run: python3 tools/phone_test.py results
+      - name: Save the test pictures
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: { name: test-pictures, path: /tmp/test-pictures, retention-days: 30, if-no-files-found: ignore }
+      - name: Test pictures as text, for Claude
+        if: ${{ !cancelled() }}
+        run: python3 tools/phone_test.py pictures
+
+  publish:
+    name: 3. Publish the download
+    needs: [build, test]
+    # Only from main, and only if the build and every test passed.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Get the tested app
+        uses: actions/download-artifact@v4
+        with: { name: apps, path: /tmp/apps }
+      - name: Replace the public download
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
         run: |
           gh release view native-app >/dev/null 2>&1 || gh release create native-app --prerelease --title "YipSnap (test version)" --notes "Android app that puts your avatar's head on you. Bring your own head file. It has no internet access."
-          gh release upload native-app yipsnap.apk --clobber
+          gh release upload native-app /tmp/apps/yipsnap.apk --clobber
           gh release edit native-app --title "YipSnap (test version)"
