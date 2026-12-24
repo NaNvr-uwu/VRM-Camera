@@ -103,7 +103,12 @@ object Settings {
             Slider("x-wide", "Eyes wide", 0f, 150f, 100f), Slider("x-squint", "Squint", 0f, 150f, 100f), Slider("x-open", "Mouth open", 0f, 150f, 100f),
             Slider("x-smile", "Smile", 0f, 150f, 100f), Slider("x-frown", "Frown", 0f, 150f, 100f), Slider("x-pucker", "Pucker", 0f, 150f, 80f),
             Slider("x-lip", "Upper lip", 0f, 150f, 80f), Slider("x-nose", "Nose wrinkle", 0f, 150f, 50f),
-            Slider("x-angry", "Angry mood", 0f, 150f, 100f), Slider("x-sad", "Sad mood", 0f, 150f, 100f)))
+            Slider("x-angry", "Angry mood", 0f, 150f, 100f), Slider("x-sad", "Sad mood", 0f, 150f, 100f)),
+        "Camera" to listOf(
+            Slider("ev", "Exposure", -2f, 2f, 0f, .1f), Slider("contrast", "Contrast", 50f, 150f, 100f), Slider("saturation", "Saturation", 0f, 200f, 100f),
+            Slider("white", "White balance", -100f, 100f, 0f), Slider("distance", "Distance", 0f, 100f, 50f)))
+    /** These belong to the phone, all others to the avatar. */
+    val shared = setOf("flow", "ev", "contrast", "saturation", "white", "distance")
     private val now = ConcurrentHashMap<String, Float>()
     init { for ((_, g) in groups) for (s in g) now[s.key] = s.normal }
     operator fun get(k: String) = now.getValue(k)
@@ -758,6 +763,7 @@ void main(){ vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)
 precision highp float;
 in vec2 u; out vec4 o;
 uniform sampler2D film, layer; uniform vec3 turnX, turnY; uniform vec2 px, mid; uniform float soft, shadow, head, hide;
+uniform vec4 grade; // contrast, saturation, then how much red and blue the white balance gives
 void main(){
   vec3 at = vec3(u.x, 1. - u.y, 1.); vec2 f = vec2(dot(turnX, at), dot(turnY, at));
   vec3 v;
@@ -783,7 +789,10 @@ void main(){
       v *= 1. - shadow * m * smoothstep(0., 1., d / 12.);
     }
   }
-  o = vec4(v * (1. - a.a) + a.rgb, 1.);
+  vec3 c = v * (1. - a.a) + a.rgb, grey = vec3(.3, .59, .11), white = vec3(grade.z, 1., grade.w);
+  c *= white / dot(white, grey);
+  c = (mix(vec3(dot(c, grey)), c, grade.y) - .5) * grade.x + .5;
+  o = vec4(clamp(c, 0., 1.), 1.);
 }"""
     const val COPY_V = """#version 300 es
 out vec2 q;

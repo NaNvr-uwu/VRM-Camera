@@ -5,28 +5,42 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Range
 import android.util.Size
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.sqrt
 
 /** One camera picture together with the face found in exactly that picture. */
 class Frame(val picture: Bitmap, val turn: Int, val mirror: Boolean, val taken: Long, val born: Long) {
@@ -58,7 +72,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private var count = 0
     @Volatile var came = 0; private set
     @Volatile var skipped = 0; private set
-    fun note() = "camera $came skipped $skipped queued ${queued.get()} made $made spare ${spare.size}"
+    fun note() = "camera $came starts $session skipped $skipped queued ${queued.get()} made $made spare ${spare.size} exposure $exposure focus ${if (auto) "auto" else "by hand"}${if (locked) " locked" else ""} lens $lens of $nearest aimed $result"
     @Volatile private var closed = false
     @Volatile var front = true; private set
     @Volatile private var session = 0
@@ -67,12 +81,11 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
-    /** Takes single large pictures; only there in picture mode. */
+    /** Takes single large pictures. Always there, so that changing between video and picture does not restart the camera. */
     private var stills: ImageCapture? = null
 
-    /** `photos` also gets the camera ready for large single pictures. */
     @OptIn(ExperimentalCamera2Interop::class)
-    fun start(useFront: Boolean, large: Boolean, photos: Boolean = false) {
+    fun start(useFront: Boolean, large: Boolean) {
         front = useFront; val id = ++session
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -85,22 +98,92 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                         .setResolutionStrategy(ResolutionStrategy(if (large) Size(1920, 1080) else Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                val more = Camera2Interop.Extender(builder)
+                more.setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(s: CameraCaptureSession, q: CaptureRequest, r: TotalCaptureResult) { r.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { lens = it } } })
                 // Keep 30 pictures a second in dim light where the camera offers it.
                 if (provider.getCameraInfo(choice).supportedFrameRateRanges.contains(Range(30, 30)))
-                    Camera2Interop.Extender(builder).setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
+                    more.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
                 val analysis = builder.build()
                 analysis.setAnalyzer(copier) { take(it, useFront) }
-                provider.unbindAll(); stills = null
-                if (photos) try {
+                provider.unbindAll(); stills = null; if (useFront != side) { auto = true; side = useFront }; letGo(); live = null; lens = -1f
+                try {
                     val c = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setFlashMode(ImageCapture.FLASH_MODE_OFF)
                         .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
-                    provider.bindToLifecycle(owner, choice, analysis, c); stills = c; return@addListener
+                    ready(provider.bindToLifecycle(owner, choice, analysis, c), analysis); stills = c; return@addListener
                 } catch (_: Exception) { provider.unbindAll() } // this phone cannot do both at once: pictures then come from the live view
-                provider.bindToLifecycle(owner, choice, analysis)
+                ready(provider.bindToLifecycle(owner, choice, analysis), analysis)
             } catch (e: Exception) { onProblem("The camera could not start: ${e.message}") }
         }, ContextCompat.getMainExecutor(context))
     }
+
+    // ---------- focus and exposure; all of this runs on the main thread ----------
+    private val main = Handler(Looper.getMainLooper())
+    private var live: androidx.camera.core.Camera? = null
+    private var eye: ImageAnalysis? = null
+    private var side = true
+    /** The camera focuses by itself; otherwise the Distance slider does it. */
+    var auto = true; private set
+    /** Focus and exposure stay as they are. */
+    var locked = false; private set
+    private var frozen = false // the lock has reached the camera
+    private var kept = -1f // where the lens stood when it was locked without a tap
+    private var aims = 0
+    // The lens counts in dioptres: 0 is far away, `nearest` the closest it can do. A lens that cannot move has 0 there.
+    @Volatile private var lens = -1f
+    private var nearest = 0f
+    private var exposure = "none"; private var result = "never"
+    val canFocus get() = nearest > 0
+
+    // Android forgets exposure and focus whenever the camera closes, so they are set again each time it opens.
+    private val opening = Observer<CameraState> { if (it.type == CameraState.Type.OPEN) { expose(); hold() } }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun ready(c: androidx.camera.core.Camera, a: ImageAnalysis) {
+        live = c; eye = a
+        nearest = try { Camera2CameraInfo.from(c.cameraInfo).getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f } catch (_: Exception) { 0f }
+        c.cameraInfo.cameraState.removeObserver(opening); c.cameraInfo.cameraState.observe(owner, opening)
+        expose(); hold()
+    }
+
+    /** Passes the Exposure slider on. */
+    fun expose() {
+        val c = live ?: return; val s = c.cameraInfo.exposureState
+        if (!s.isExposureCompensationSupported) { exposure = "fixed"; return }
+        val r = s.exposureCompensationRange; val i = Math.round(Settings["ev"] / s.exposureCompensationStep.toFloat()).coerceIn(r.lower, r.upper)
+        exposure = "$i of ${r.lower} to ${r.upper}"; c.cameraControl.setExposureCompensationIndex(i)
+    }
+
+    /** Passes the Distance slider and the lock on. `free` lets the camera focus by itself for a moment. */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun hold(free: Boolean = false) {
+        val c = live ?: return; val b = CaptureRequestOptions.Builder(); val far = 1 - Settings["distance"] / 100
+        val at = if (!canFocus || free) -1f else if (!auto) nearest * far * far else if (frozen) kept else -1f
+        if (at >= 0) { b.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF); b.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, at) }
+        if (frozen) { b.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true); b.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true) }
+        Camera2CameraControl.from(c.cameraControl).setCaptureRequestOptions(b.build())
+    }
+    /** Moves the Distance slider to where the lens stands now. */
+    private fun read() { if (canFocus && lens >= 0) Settings["distance"] = Math.round(100 * (1 - sqrt((lens / nearest).coerceIn(0f, 1f)))).toFloat() }
+
+    /** Focuses and measures the light at this place of the camera's own picture, and keeps both if `lock` is set. */
+    fun aim(at: FloatArray, lock: Boolean, done: () -> Unit) {
+        val c = live ?: return; val id = ++aims; locked = lock; frozen = false; kept = -1f; hold(free = true); result = "running"
+        val point = SurfaceOrientedMeteringPointFactory(1f, 1f, eye!!).createPoint(at[0], at[1])
+        val f = c.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).disableAutoCancel().build())
+        f.addListener({
+            if (id != aims || closed) return@addListener
+            result = try { if (f.get().isFocusSuccessful) "sharp" else "not sharp" } catch (e: Exception) { "refused" }
+            // The light needs a moment longer than the lens.
+            main.postDelayed({ if (id == aims && !closed) { if (!auto) read(); frozen = lock; hold(); done() } }, 500)
+        }, ContextCompat.getMainExecutor(context))
+    }
+    /** Back to normal after a tap or a lock. */
+    fun letGo() { aims++; locked = false; frozen = false; kept = -1f; live?.cameraControl?.cancelFocusAndMetering(); hold() }
+    /** Keeps focus and exposure just as they are now. */
+    fun freeze() { aims++; locked = true; frozen = true; kept = lens; hold() }
+    fun focusByItself(on: Boolean) { auto = on; if (!on) read(); hold() }
 
     fun stop() {
         val id = ++session; val future = ProcessCameraProvider.getInstance(context)

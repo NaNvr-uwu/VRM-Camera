@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume(); seenNow = true; listen() }
-    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
+    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); ring.hide(); camera.letGo(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; photo?.cancel = true; clips.execute { photos.close() }; clips.shutdown(); thumbs.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var galleryButton: VideosButton
     private lateinit var modes: LinearLayout
     private lateinit var flip: View
+    private lateinit var tools: View
+    private lateinit var ring: FocusRing
     private lateinit var flash: View
     private lateinit var saveButton: TextView
     private lateinit var avatarButton: AvatarButton
@@ -158,6 +160,7 @@ class MainActivity : ComponentActivity() {
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
         "light" to linkedMapOf("Room" to listOf("dynamic", "match", "bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
+        "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
     private val tabs = HashMap<String, String>()
     private var opened = ""
@@ -177,6 +180,7 @@ class MainActivity : ComponentActivity() {
         avatarButton = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) pick.launch(arrayOf("*/*")) else open(if (opened == "av") "" else "av") } }
         avatarName = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         flip = iconButton(Icon.FLIP, "Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
+        tools = iconButton(Icon.TOOLS, "Camera tools") { open("cam") }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
         modes = LinearLayout(this).apply { background = Style.box(Style.firm, dp(22).toFloat()); setPadding(dp(3), dp(3), dp(3), dp(3))
             for ((i, t) in listOf("Video", "Picture", "File").withIndex()) addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; maxLines = 1; isFocusable = true; asButton(); setOnClickListener { choose(i) } }, LinearLayout.LayoutParams(0, -1, 1f)) }
         fun column(v: View, w: Int, h: Int, name: TextView, gap: Int) = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; clipChildren = false
@@ -187,8 +191,9 @@ class MainActivity : ComponentActivity() {
             addView(left, FrameLayout.LayoutParams(dp(74), -2, Gravity.START).apply { marginStart = dp(side) }); addView(right, FrameLayout.LayoutParams(dp(92), -2, Gravity.END).apply { marginEnd = dp((side - 12).coerceAtLeast(0f)) })
             addView(recordButton, FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(44) })
             addView(modes, FrameLayout.LayoutParams(dp(240), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(153) })
-            addView(flip, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginStart = dp((wide * .086f).coerceIn(25f, 33f) + 22) }) }
-        quietOnes += listOf(left, right, flip, modes)
+            addView(flip, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginStart = dp((wide * .086f).coerceIn(25f, 33f) + 22) })
+            addView(tools, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginEnd = dp((wide * .086f).coerceIn(25f, 33f) + 22) }) }
+        quietOnes += listOf(left, right, flip, tools, modes)
         // a clip instead of the camera
         stills = LinearLayout(this).apply { background = Style.box(Style.firm, dp(12).toFloat(), -1, dp(2)); setPadding(dp(2), dp(2), dp(2), dp(2)); clipToOutline = true; outlineProvider = Style.round(dp(13).toFloat()) }
         place = bar("Moment in the video").apply { setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -204,9 +209,14 @@ class MainActivity : ComponentActivity() {
         cancel = pill("Cancel") { if (editing && working) clipButton() }
         flash = View(this).apply { setBackgroundColor(-1); alpha = 0f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         page = FrameLayout(this).apply { setBackgroundColor(Style.page); visibility = View.GONE; isClickable = true }
-        stage.contentDescription = "Camera picture"; stage.setOnClickListener { if (opened.isNotEmpty()) open("") }
+        stage.contentDescription = "Camera picture"
+        ring = FocusRing(this, { ev -> Settings["ev"] = ev; prefs.edit().putFloat("s-ev", ev).apply(); camera.expose() }) { camera.letGo() }
+        var x = -1f; var y = -1f
+        stage.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { x = e.x; y = e.y }; false }
+        stage.setOnClickListener { if (opened.isNotEmpty()) open("") else aim(x, y, false) }
+        stage.setOnLongClickListener { if (opened.isEmpty()) aim(x, y, true); true }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(20, 10, 14)); clipChildren = false
-            addView(stage, FrameLayout.LayoutParams(-1, -1)); addView(shade, FrameLayout.LayoutParams(-1, dp(330), Gravity.BOTTOM)); addView(big, FrameLayout.LayoutParams(-1, -1)); addView(flash, FrameLayout.LayoutParams(-1, -1))
+            addView(stage, FrameLayout.LayoutParams(-1, -1)); addView(shade, FrameLayout.LayoutParams(-1, dp(330), Gravity.BOTTOM)); addView(big, FrameLayout.LayoutParams(-1, -1)); addView(ring, FrameLayout.LayoutParams(-1, -1)); addView(flash, FrameLayout.LayoutParams(-1, -1))
             addView(notes, FrameLayout.LayoutParams(-1, -2, Gravity.TOP)); addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)); addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             addView(cancel, FrameLayout.LayoutParams(-2, dp(48), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)); addView(page, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, i ->
@@ -230,7 +240,8 @@ class MainActivity : ComponentActivity() {
         mainRow.visibility = if (editing) View.GONE else if (opened.isEmpty()) View.VISIBLE else View.INVISIBLE
         clipRow.visibility = if (!editing) View.GONE else if (opened.isEmpty()) View.VISIBLE else View.INVISIBLE
         for (v in quietOnes) v.visibility = if (busy) View.INVISIBLE else View.VISIBLE
-        if (mode == 2) flip.visibility = View.INVISIBLE // no camera is used to open a file
+        if (mode == 2) { flip.visibility = View.INVISIBLE; tools.visibility = View.INVISIBLE } // no camera is used to open a file
+        if (!aiming()) dropAim() else if (camera.locked && ring.visibility != View.VISIBLE) ring.again()
         for (i in 0 until modes.childCount) (modes.getChildAt(i) as TextView).apply { isSelected = i == mode; setTextColor(if (i == mode) Style.dark else Color.argb(224, 255, 255, 255)); background = Style.box(if (i == mode) Style.accent else Color.TRANSPARENT, dp(19).toFloat()) }
         for (v in arrayOf(stills, place)) v.visibility = if (photo != null) View.GONE else View.VISIBLE
         saveButton.text = if (photo != null) "Save picture" else "Save video"
@@ -250,6 +261,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Tapping the picture focuses there; holding also locks. Not while a panel, a file or a countdown is on the screen.
+    private fun aiming() = opened.isEmpty() && !editing && mode < 2 && count == 0 && !coaching
+    private fun dropAim() {
+        if (ring.visibility != View.VISIBLE) return
+        ring.hide(); if (camera.locked) return
+        // A picture with the timer should still get the focus that was tapped before.
+        if (count > 0) main.postDelayed({ if (!camera.locked && ring.visibility != View.VISIBLE) camera.letGo() }, (count + 3) * 1000L) else camera.letGo()
+    }
+    private fun aim(x: Float, y: Float, lock: Boolean) {
+        if (!aiming() || snapping) return
+        val at = stage.under(x, y) ?: return; val was = camera.locked
+        ring.show(x, y, lock); if (lock) stage.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        camera.aim(at, lock) { if (!camera.auto) keepSlider("distance") }
+        if (lock) say("Focus and exposure locked", 1800) else if (was) say("Lock released", 1500)
+    }
+    private fun keepSlider(k: String) = prefs.edit().putFloat(key(Settings.find(k)), Settings[k]).apply()
+    /** Some sliders have to be passed on to the camera. */
+    private fun passOn(k: String) { if (k == "ev") camera.expose() else if (k == "distance") camera.hold() }
+
     private fun open(k: String) {
         if (k == opened) return
         val before = opened; opened = k
@@ -261,7 +291,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else closePage(); opened.isNotEmpty() -> open(""); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -284,11 +314,12 @@ class MainActivity : ComponentActivity() {
             for (t in kinds.keys) names.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(10), 0, dp(10), 0); isFocusable = true; isSelected = t == tab; if (t == tab) setTextColor(Style.dark) else shadowed(); asButton()
                 background = Style.box(if (t == tab) -1 else Color.TRANSPARENT, dp(21).toFloat()); setOnClickListener { currentFocus?.clearFocus(); tabs[opened] = t; fill() } }, LinearLayout.LayoutParams(-2, dp(42)))
             head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names) }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (opened != "set") head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; prefs.edit().remove(key(s)).apply() }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
+            if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; prefs.edit().remove(key(s)).apply(); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
-            if (opened == "set") options(tab, body)
+            if (opened == "cam") body.addView(label(if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2))
+            if (opened == "set" || opened == "cam") options(tab, body, head)
             for (k in keys) if (k == "dynamic") body.addView(dynamicRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set") body.addView(label("Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") body.addView(label("Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
     }
@@ -308,24 +339,24 @@ class MainActivity : ComponentActivity() {
         val n = EditText(this).apply { textSize = 16f; setTextColor(-1); typeface = Style.letters(context, 500); gravity = Gravity.CENTER; setSingleLine(); setSelectAllOnFocus(true); setPadding(0, 0, 0, 0); contentDescription = "${s.name}, exact number"
             background = Style.box(Color.argb(38, 255, 255, 255), dp(10).toFloat(), Color.argb(60, 255, 255, 255), dp(1)); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or (if (s.from < 0) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0) or (if (s.step < 1) android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) }
-        fun put() { val v = Settings[s.key]; b.progress = Math.round((v - s.from) / s.step); n.setText(if (v == Math.round(v).toFloat()) "${Math.round(v)}" else "$v") }
+        fun put() { val v = Settings[s.key]; b.progress = Math.round((v - s.from) / s.step); val r = Math.round(v * 10) / 10f; n.setText(if (r == Math.round(r).toFloat()) "${Math.round(r)}" else "$r") }
         fun keepIt() = prefs.edit().putFloat(key(s), Settings[s.key]).apply()
         fun fade(on: Boolean) { // while a slider moves, only that slider stays in view
             sheet.background.alpha = if (on) 18 else 255; head.animate().alpha(if (on) .1f else 1f).setDuration(150).start()
             for (i in 0 until body.childCount) { val v = body.getChildAt(i); if (v !== row) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
             row.background = if (on) android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(160, 24, 16, 20)); cornerRadius = dp(14).toFloat() } else null }
         b.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(x: SeekBar, p: Int, user: Boolean) { if (user) { Settings[s.key] = s.from + p * s.step; put() } }
+            override fun onProgressChanged(x: SeekBar, p: Int, user: Boolean) { if (user) { Settings[s.key] = s.from + p * s.step; put(); passOn(s.key) } }
             override fun onStartTrackingTouch(x: SeekBar) { n.clearFocus(); fade(true) }
             override fun onStopTrackingTouch(x: SeekBar) { fade(false); keepIt() } })
-        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keepIt() }; put() }
+        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keepIt(); passOn(s.key) }; put() }
         n.setOnEditorActionListener { _, _, _ -> typed(); n.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(n.windowToken, 0); true }
         n.setOnFocusChangeListener { _, on -> if (!on && !rebuilding) typed() }
         put(); row.addView(label(s.name, 15f).shadowed().apply { maxLines = 2 }, LinearLayout.LayoutParams(dp(108), -2)); row.addView(b, LinearLayout.LayoutParams(0, -1, 1f)); row.addView(n, LinearLayout.LayoutParams(dp(56), dp(36))); return row
     }
 
     // ---------- settings ----------
-    private fun options(tab: String, body: LinearLayout) {
+    private fun options(tab: String, body: LinearLayout, head: View) {
         fun row(name: String, note: String, end: View?, act: () -> Unit) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52); setPadding(dp(6), dp(4), dp(8), dp(4)); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat()); setOnClickListener { act() }
             addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(name, 15f).shadowed()); if (note.isNotEmpty()) addView(label(note, 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f)); if (end != null) addView(end) }.also { body.addView(it) }
         fun toggle(name: String, note: String, on: Boolean, act: () -> Unit) { row(name, note, Knob(this, on).apply { layoutParams = LinearLayout.LayoutParams(dp(50), dp(30)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) { act(); fill() }.contentDescription = "$name, ${if (on) "on" else "off"}" }
@@ -341,6 +372,13 @@ class MainActivity : ComponentActivity() {
                 if (!editing) { row("Set relaxed face", "Look normally at the camera, then tap", null) { relax() }; row("Calibrate step by step", "For expressions that are hard to trigger", null) { coach() } }
                 row("Forget what it learned", "", null) { android.app.AlertDialog.Builder(this).setTitle("Start over?").setMessage("This forgets your learned range and your calibration. The app starts learning again straight away.").setNegativeButton("Cancel", null)
                     .setPositiveButton("Forget") { _, _ -> Face.habits.forget(); Face.calm = null; Face.most = emptyMap(); keep(); prefs.edit().remove("habits").apply(); say("Forgotten.", 1500) }.show() }
+            }
+            "Focus" -> {
+                if (camera.canFocus) {
+                    toggle("Automatic focus", "Follows what is in front of the camera", camera.auto) { camera.focusByItself(!camera.auto); keepSlider("distance") }
+                    if (!camera.auto) body.addView(sliderRow(Settings.find("distance"), head, body), LinearLayout.LayoutParams(-1, dp(44)))
+                }
+                toggle("Lock focus and exposure", "Nothing shifts while you record", camera.locked) { ring.forget(); if (camera.locked) camera.letGo() else camera.freeze() }
             }
             "Live" -> toggle("Live voice shapes", "Uses the microphone while you are not recording", prefs.getBoolean("ear", false)) { toggleEar() }
             "More" -> {
@@ -384,6 +422,11 @@ class MainActivity : ComponentActivity() {
     // ---------- your gallery ----------
     private data class Film(val uri: Uri, val ms: Long, val picture: Boolean, val id: Long, val added: Long) { val length get() = if (picture) "" else String.format(Locale.US, "%d:%02d", (ms + 500) / 60_000, (ms + 500) / 1000 % 60) }
     private var viewing = false // one of them is open
+    private var only = 0 // the filter: 0 shows everything, 1 videos, 2 pictures
+    private var picked: LinkedHashSet<Uri>? = null // what is selected; null while Multi-select is off
+    private var endMulti: () -> Unit = {}
+    private var shelf: android.widget.GridView? = null
+    private var spot = 0 to 0 // where the gallery was scrolled to
     private var films = emptyList<Film>()
     private val thumbs = Executors.newSingleThreadExecutor()
     private var player: android.media.MediaPlayer? = null
@@ -405,39 +448,103 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { films = found; galleryButton.show(first, found.firstOrNull()?.length ?: ""); then() } } }
     /** Looks again while the list is open, in case a video came or went without the app noticing. */
     private fun refreshPage() { val old = films; showGallery { if (page.visibility == View.VISIBLE && !viewing && films != old) galleryPage() } }
-    private fun closePage() { viewing = false; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
-    private fun header(title: String, first: View?) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(6), dp(8)); if (first != null) addView(first, LinearLayout.LayoutParams(-2, dp(44)))
-        addView(label(title, 24f, 700), LinearLayout.LayoutParams(0, -2, 1f)); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
+    private fun closePage() { viewing = false; only = 0; picked = null; endMulti = {}; shelf = null; spot = 0 to 0; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
+    private fun header(title: String, first: View?, extra: View? = null) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(if (first != null) 4 else 14), dp(8), dp(6), dp(8)); if (first != null) addView(first, dp(48), dp(48))
+        addView(label(title, 24f, 700).apply { gravity = Gravity.CENTER_VERTICAL; maxLines = 1; setAutoSizeTextTypeUniformWithConfiguration(14, 24, 1, android.util.TypedValue.COMPLEX_UNIT_SP) }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        if (extra != null) addView(extra, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(4) }); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
+    private fun toGallery() = iconButton(Icon.BACK, "Back to the gallery") { galleryPage() }
+    private fun noteSpot() { shelf?.let { if (it.isAttachedToWindow && it.childCount > 0) spot = it.firstVisiblePosition to it.getChildAt(0).top - it.paddingTop } }
+    private fun disc(fill: Int, line: Int = 0) = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(fill); if (line != 0) setStroke(dp(2.5), line) }
+    /** The gallery: a filter, and Multi-select. Off, a tap opens an item; on, a tap selects it, and a bar with Delete and Share floats over the grid, which never moves. */
     private fun galleryPage() {
         if (coaching || stage.recorder != null || starting || count > 0 || editing) return
+        noteSpot(); shelf = null
         open(""); viewing = false; player?.release(); player = null; page.visibility = View.VISIBLE; camera.stop(); stage.forgetFrames(); deaf(); page.removeAllViews()
-        val list = films
-        val grid = android.widget.GridView(this).apply { numColumns = 3; horizontalSpacing = dp(8); verticalSpacing = dp(8); setPadding(dp(14), 0, dp(14), dp(14)); clipToPadding = false; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        fun wanted() = films.filter { only == 0 || it.picture == (only == 2) }
+        var list = wanted(); picked?.retainAll(list.map { it.uri }.toSet())
+        if (films.isEmpty()) {
+            picked = null; endMulti = {}
+            page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null))
+                addView(label("Videos and pictures you make here will show up in this place. You also find them in your phone's own gallery.", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }) })
+            return
+        }
+        /** Shows on one small picture whether it is selected. */
+        fun mark(v: FrameLayout, i: Int) {
+            val f = list.getOrNull(i) ?: return; val on = picked?.contains(f.uri) == true
+            v.getChildAt(3).visibility = if (on) View.VISIBLE else View.GONE
+            (v.getChildAt(4) as android.widget.ImageView).apply { visibility = if (picked != null) View.VISIBLE else View.GONE; background = disc(if (on) Style.accent else Color.argb(80, 0, 0, 0), -1); setImageDrawable(if (on) Icon(Icon.CHECK, dp(20), width = 3.4f).apply { setTint(Style.dark) } else null) }
+            v.contentDescription = (if (f.picture) "${i + 1}, picture" else "${i + 1}, video, ${f.length}") + if (on) ", selected" else ""
+        }
+        val grid = android.widget.GridView(this).apply { numColumns = 3; horizontalSpacing = dp(8); verticalSpacing = dp(8); setPadding(dp(14), 0, dp(14), dp(136)); clipToPadding = false; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) // the space below is always there, so the last row can move clear of the bar
             adapter = object : android.widget.BaseAdapter() {
                 override fun getCount() = list.size; override fun getItem(i: Int) = list[i]; override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, g: android.view.ViewGroup): View {
-                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); 
-                        addView(RoundImage(context, dp(14).toFloat()).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
+                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat())
+                        addView(RoundImage(context, dp(14).toFloat()).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1))
+                        addView(label("", 13f, 600).apply { background = Style.box(Color.argb(158, 0, 0, 0), dp(9).toFloat()); setPadding(dp(7), dp(1), dp(7), dp(1)) }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(7), dp(7), 0, 0) })
+                        addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER; background = disc(Color.argb(158, 0, 0, 0)); setImageDrawable(Icon(Icon.PLAY, dp(18), true)) }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(7), dp(7)) })
+                        addView(View(context).apply { background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(4), Style.accent) } }, FrameLayout.LayoutParams(-1, -1))
+                        addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(6), dp(6), 0) }) }
                     v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (g.width - dp(44)) / 3 * 16 / 9); val f = list[i]; val p = v.getChildAt(0) as android.widget.ImageView
-                    v.contentDescription = if (f.picture) "${i + 1}, picture" else "${i + 1}, video, ${f.length}"; (v.getChildAt(1) as TextView).text = f.length
+                    (v.getChildAt(1) as TextView).text = f.length; for (k in 1..2) v.getChildAt(k).visibility = if (f.picture) View.GONE else View.VISIBLE
+                    v.getChildAt(4).apply { animate().cancel(); alpha = 1f }; mark(v, i)
                     if (p.tag != f.uri) { p.tag = f.uri; p.setImageDrawable(null); thumbs.execute { val b = thumb(f, dp(120)); runOnUiThread { if (p.tag == f.uri) p.setImageBitmap(b) } } }
-                    return v } }
-            setOnItemClickListener { _, _, i, _ -> if (list[i].picture) look(list[i]) else play(list[i]) } }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null))
-            if (list.isEmpty()) addView(label("Videos and pictures you make here will show up in this place. You also find them in your phone's own gallery.", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }) else addView(grid, LinearLayout.LayoutParams(-1, 0, 1f)) })
+                    return v } } }
+        fun each(act: (FrameLayout, Int) -> Unit) { for (k in 0 until grid.childCount) act(grid.getChildAt(k) as FrameLayout, grid.firstVisiblePosition + k) }
+        val none = label("", 16f, 400).apply { setPadding(dp(14), dp(8), dp(14), 0) }
+        fun some() = films.filter { picked?.contains(it.uri) == true }
+        // the bar that floats over the grid
+        val number = label("", 15f, 600).apply { gravity = Gravity.CENTER_VERTICAL; ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE) }
+        val every = label("", 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(8), 0, dp(8), 0); paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG; isFocusable = true; asButton() }
+        val delete = pill("Delete") { discard(some()) }; val share = pill("Share", true) { handOver(some()) }
+        val far = dp(170).toFloat()
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; isClickable = true; elevation = dp(8).toFloat(); setPadding(dp(12), dp(2), dp(12), dp(12)); visibility = if (picked != null) View.VISIBLE else View.GONE
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(240, 24, 16, 20)); cornerRadius = dp(26).toFloat(); setStroke(dp(1), Color.argb(41, 255, 255, 255)) }
+            addView(LinearLayout(context).apply { setPadding(dp(6), 0, 0, 0); addView(number, LinearLayout.LayoutParams(0, -1, 1f)); addView(every, LinearLayout.LayoutParams(-2, -1)) }, LinearLayout.LayoutParams(-1, dp(44)))
+            addView(LinearLayout(context).apply { addView(delete, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); addView(share, LinearLayout.LayoutParams(0, dp(48), 1f)) }) }
+        fun tell() {
+            val n = picked?.size ?: return
+            number.text = if (n == 0) "Tap to select" else "$n selected"; every.text = if (n > 0 && n == list.size) "Unselect all" else "Select all"; every.visibility = if (list.isEmpty()) View.INVISIBLE else View.VISIBLE
+            for (v in arrayOf(delete, share)) { v.isEnabled = n > 0; v.alpha = if (n > 0) 1f else .4f }
+        }
+        lateinit var multi: TextView
+        fun light() { val on = picked != null; multi.isSelected = on; multi.setTextColor(if (on) Style.dark else -1); multi.background = Style.box(if (on) Style.accent else Style.firm, dp(24).toFloat(), if (on) Style.accent else Color.argb(180, 255, 255, 255), dp(1.5)) }
+        /** Turns Multi-select on or off. The bar glides and the circles fade; nothing else moves. */
+        fun turn(on: Boolean, first: Uri? = null) {
+            picked = if (on) LinkedHashSet<Uri>().apply { if (first != null) add(first) } else null; light(); bar.animate().cancel()
+            if (on) { tell(); if (bar.visibility != View.VISIBLE) { bar.translationY = far; bar.visibility = View.VISIBLE }; bar.animate().translationY(0f).setDuration(240).withEndAction(null).start(); each { v, i -> mark(v, i); v.getChildAt(4).apply { animate().cancel(); alpha = 0f; animate().alpha(1f).setDuration(240).start() } } }
+            else { bar.animate().translationY(far).setDuration(180).withEndAction { bar.visibility = View.GONE }.start(); each { v, i -> mark(v, i) } }
+        }
+        fun flick(i: Int) { val now = picked ?: return; val u = list[i].uri; if (!now.remove(u)) now.add(u); each { v, k -> if (k == i) mark(v, k) }; tell() }
+        multi = pill("Multi-select") { turn(picked == null) }.apply { setPadding(dp(12), 0, dp(12), 0) }
+        endMulti = { turn(false) }
+        every.setOnClickListener { picked?.let { now -> if (now.size == list.size) now.clear() else now.addAll(list.map { it.uri }) }; each(::mark); tell() }
+        grid.setOnItemClickListener { _, _, i, _ -> if (picked != null) flick(i) else if (list[i].picture) look(list[i]) else play(list[i]) }
+        grid.setOnItemLongClickListener { _, _, i, _ -> if (picked != null) flick(i) else turn(true, list[i].uri); true }
+        // the filter; what it hides is no longer selected, so nothing unseen can be deleted
+        val filter = LinearLayout(this).apply { background = Style.box(Color.argb(26, 255, 255, 255), dp(22).toFloat()); setPadding(dp(3), dp(3), dp(3), dp(3)) }
+        fun paintFilter() { for (i in 0 until filter.childCount) (filter.getChildAt(i) as TextView).apply { isSelected = i == only; setTextColor(if (i == only) Style.dark else -1); background = Style.box(if (i == only) Style.accent else Color.TRANSPARENT, dp(19).toFloat()) }
+            none.text = if (only == 1) "No videos here yet." else "No pictures here yet."; none.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE }
+        for ((i, t) in listOf("All", "Videos", "Pictures").withIndex()) filter.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; maxLines = 1; isFocusable = true; asButton(); setOnClickListener {
+            if (only == i) return@setOnClickListener
+            only = i; list = wanted(); picked?.retainAll(list.map { it.uri }.toSet()); (grid.adapter as android.widget.BaseAdapter).notifyDataSetChanged(); grid.setSelection(0); paintFilter(); tell() } }, LinearLayout.LayoutParams(0, -1, 1f))
+        light(); tell(); paintFilter()
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Your gallery", null, multi)); addView(filter, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(dp(14), 0, dp(14), dp(12)) }); addView(none); addView(grid, LinearLayout.LayoutParams(-1, 0, 1f)) })
+        page.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(10), 0, dp(10), dp(10)) })
+        shelf = grid; if (spot.first < list.size) grid.setSelectionFromTop(spot.first, spot.second)
     }
     /** Shows one picture. */
     private fun look(f: Film) {
-        page.removeAllViews(); viewing = true
+        noteSpot(); page.removeAllViews(); viewing = true
         val view = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; contentDescription = "Your picture" }
         thumbs.execute { try {
             val b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, f.uri)) { d, i, _ -> val k = 2048f / maxOf(i.size.width, i.size.height); if (k < 1) d.setTargetSize((i.size.width * k).toInt(), (i.size.height * k).toInt()) }
             runOnUiThread { view.setImageBitmap(b) }
         } catch (e: Exception) { runOnUiThread { android.widget.Toast.makeText(this, "This picture cannot be shown: ${e.message}", android.widget.Toast.LENGTH_LONG).show() } } }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", pill("Gallery") { galleryPage() })); addView(view, LinearLayout.LayoutParams(-1, 0, 1f)); addView(deleteAndShare(f)) })
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", toGallery())); addView(view, LinearLayout.LayoutParams(-1, 0, 1f)); addView(deleteAndShare(f)) })
     }
     private fun play(f: Film) {
-        page.removeAllViews(); viewing = true; val mp = android.media.MediaPlayer(); player = mp; var ready = false
+        noteSpot(); page.removeAllViews(); viewing = true; val mp = android.media.MediaPlayer(); player = mp; var ready = false
         val sign = android.widget.ImageView(this).apply { setImageDrawable(Icon(Icon.PLAY, dp(40), true)); scaleType = android.widget.ImageView.ScaleType.CENTER; background = Style.box(Color.argb(150, 0, 0, 0), dp(38).toFloat()); visibility = View.GONE; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val view = android.view.TextureView(this); val at = bar("Position in the video"); val hold = FrameLayout(this)
         fun follow() { if (player !== mp) return; if (ready) at.progress = mp.currentPosition; at.postDelayed(::follow, 200) }
@@ -451,14 +558,32 @@ class MainActivity : ComponentActivity() {
             override fun onSurfaceTextureUpdated(t: android.graphics.SurfaceTexture) {} }
         at.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { if (user && ready) mp.seekTo(p.toLong(), android.media.MediaPlayer.SEEK_CLOSEST) }; override fun onStartTrackingTouch(b: SeekBar) {}; override fun onStopTrackingTouch(b: SeekBar) {} })
         hold.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)); hold.addView(sign, FrameLayout.LayoutParams(dp(76), dp(76), Gravity.CENTER)); hold.contentDescription = "Video. Tap to pause or play"; hold.setOnClickListener { flick() }
-        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", pill("Gallery") { galleryPage() })); addView(hold, LinearLayout.LayoutParams(-1, 0, 1f)); addView(at, LinearLayout.LayoutParams(-1, dp(48)).apply { marginStart = dp(10); marginEnd = dp(10) })
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("", toGallery())); addView(hold, LinearLayout.LayoutParams(-1, 0, 1f)); addView(at, LinearLayout.LayoutParams(-1, dp(48)).apply { marginStart = dp(10); marginEnd = dp(10) })
             addView(deleteAndShare(f)) })
     }
-    private fun deleteAndShare(f: Film) = LinearLayout(this).apply { setPadding(dp(14), dp(4), dp(14), dp(14)); val what = if (f.picture) "picture" else "video"
-        addView(pill("Delete") { android.app.AlertDialog.Builder(this@MainActivity).setTitle("Delete this $what?").setMessage("It is removed from your phone and cannot be brought back.").setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ -> player?.release(); player = null; try { contentResolver.delete(f.uri, null, null) } catch (e: Exception) { android.widget.Toast.makeText(this@MainActivity, "Could not delete it: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }; showGallery { if (page.visibility == View.VISIBLE) galleryPage() } }.show() }, LinearLayout.LayoutParams(0, dp(48), 1f))
-        addView(View(context), dp(10), 1)
-        addView(pill("Share", true) { try { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(if (f.picture) "image/jpeg" else "video/mp4").putExtra(Intent.EXTRA_STREAM, f.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) } catch (_: Exception) {} }, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+    private fun deleteAndShare(f: Film) = LinearLayout(this).apply { setPadding(dp(14), dp(4), dp(14), dp(14))
+        addView(pill("Delete") { discard(listOf(f)) }, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); addView(pill("Share", true) { handOver(listOf(f)) }, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+    /** Asks once, then deletes all of these. */
+    private fun discard(those: List<Film>) {
+        if (those.isEmpty()) return
+        val n = those.size; val videos = those.count { !it.picture }; val pictures = n - videos
+        val what = listOf(videos to "video", pictures to "picture").filter { it.first > 0 }.joinToString(" and ") { (k, w) -> "$k $w" + if (k > 1) "s" else "" }
+        android.app.AlertDialog.Builder(this).setTitle(if (n == 1) "Delete this ${if (pictures == 1) "picture" else "video"}?" else "Delete $n items?")
+            .setMessage(if (n == 1) "It is removed from your phone and cannot be brought back." else "$what are removed from your phone and cannot be brought back.").setNegativeButton("Cancel", null)
+            .setPositiveButton(if (n == 1) "Delete" else "Delete $n") { _, _ -> player?.release(); player = null
+                if (!thumbs.isShutdown) thumbs.execute {
+                    var left = 0; var why: String? = null
+                    for (f in those) try { contentResolver.delete(f.uri, null, null) } catch (e: Exception) { left++; why = e.message }
+                    runOnUiThread { if (left > 0) android.widget.Toast.makeText(this, (if (n == 1) "Could not delete it" else "$left of $n could not be deleted") + ": $why", android.widget.Toast.LENGTH_LONG).show()
+                        showGallery { picked = null; if (page.visibility == View.VISIBLE) galleryPage() } } } }.show()
+    }
+    /** Hands these to another app. That app decides whether it takes several, or videos and pictures together. */
+    private fun handOver(those: List<Film>) {
+        if (those.isEmpty()) return
+        val kind = if (those.all { it.picture }) "image/jpeg" else if (those.none { it.picture }) "video/mp4" else "*/*"
+        val send = if (those.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, those[0].uri) else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(those.map { it.uri }))
+        try { startActivity(Intent.createChooser(send.setType(kind).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null)) } catch (e: Exception) { android.widget.Toast.makeText(this, "Could not share: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }
+    }
 
     private fun say(t: String, ms: Long = 0) { message.text = t; message.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE; quietUntil = SystemClock.uptimeMillis() + ms }
     private fun tick() {
@@ -484,13 +609,13 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- recording ----------
-    private fun startCamera() = camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false), mode == 1)
+    private fun startCamera() { ring.hide(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
     /** What the round button does: 0 records a video, 1 takes a picture, 2 opens a file. */
     private var mode = 0
     private fun choose(m: Int) {
         if (m == mode || snapping) return
-        val other = (m == 1) != (mode == 1); mode = m; if (m < 2) prefs.edit().putInt("mode", m).apply() // the app never starts in File
-        say(""); paint(); if (other) startCamera() // large pictures need the camera set up differently
+        mode = m; if (m < 2) prefs.edit().putInt("mode", m).apply() // the app never starts in File
+        say(""); paint()
     }
     private var count = 0 // seconds left until recording starts or the picture is taken
     private fun countDown(then: () -> Unit) {
@@ -544,7 +669,7 @@ class MainActivity : ComponentActivity() {
                 if (still != null) { photos.study(still); if (demo && still.head == null) { still.head = quick?.head; still.raw = quick?.raw } }
                 val f = (if (still?.head == null && quick?.head != null) quick else still ?: quick) ?: throw IllegalStateException("the camera gave no picture")
                 if (f.head == null && hide) { release(); runOnUiThread { say("No face found, so no picture was taken.", 3000) }; return@execute }
-                val uri = photos.make(f, if (id.isEmpty()) null else photos.avatar(headFile(id)), on, "YipSnap_"); release()
+                val uri = photos.make(f, if (id.isEmpty()) null else photos.avatar(headFile(id)), on, "YipSnap_", graded = true); release()
                 val listed = publish(contentResolver, uri)
                 runOnUiThread { lastNote = "picture ${photos.note}, ${if (f === still) "large" else "live"}"; showGallery(); if (!editing) say(if (listed) "Saved to your gallery." else "Saved, but it may only show up in your phone's own gallery.", 2000) }
             } catch (e: Throwable) { release(); runOnUiThread { lastNote = "picture failed, $e"; say("The picture could not be saved: ${e.message}. Please tap Settings, More, Copy results.", 6000) } }
@@ -652,8 +777,8 @@ class MainActivity : ComponentActivity() {
     private val avatars = ArrayList<Saved>()
     private var active = ""
     private fun headFile(id: String) = File(File(filesDir, "avatars").apply { mkdirs() }, "$id.glb")
-    /** Smoothness belongs to the phone, everything else to the avatar. */
-    private fun key(s: Slider, id: String = active) = if (s.key == "flow" || id.isEmpty()) "s-${s.key}" else "s-$id-${s.key}"
+    /** Smoothness and the camera tools belong to the phone, everything else to the avatar. */
+    private fun key(s: Slider, id: String = active) = if (s.key in Settings.shared || id.isEmpty()) "s-${s.key}" else "s-$id-${s.key}"
     private fun readList() {
         avatars.clear(); prefs.getString("avatars", "")!!.lines().filter { "\t" in it }.forEach { avatars += Saved(it.substringBefore("\t"), it.substringAfter("\t")) }
         active = prefs.getString("active", "")!!.takeIf { a -> avatars.any { it.id == a } } ?: avatars.firstOrNull()?.id ?: ""
@@ -729,7 +854,7 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("Cancel", null).setPositiveButton("Copy") { _, _ -> copySettings(others[i], to) }.show() }.show()
     }
     private fun copySettings(from: Saved, to: Saved) {
-        prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key != "flow") { if (prefs.contains(key(s, from.id))) putFloat(key(s, to.id), prefs.getFloat(key(s, from.id), s.normal)) else remove(key(s, to.id)) } }.apply()
+        prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) { if (prefs.contains(key(s, from.id))) putFloat(key(s, to.id), prefs.getFloat(key(s, from.id), s.normal)) else remove(key(s, to.id)) } }.apply()
         if (to.id == active) readSliders()
         say("${to.name} now has the settings of ${from.name}.", 2500)
     }
@@ -742,7 +867,7 @@ class MainActivity : ComponentActivity() {
         android.app.AlertDialog.Builder(this).setTitle("Remove ${a.name}?").setMessage("This deletes its head file and settings from the app. The file you loaded it from stays where it is.").setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
                 avatars.remove(a); faces.remove(a.id); files.execute { headFile(a.id).delete(); faceFile(a.id).delete() }
-                prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key != "flow") remove(key(s, a.id)) }.apply()
+                prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) remove(key(s, a.id)) }.apply()
                 if (a.id != active) { keepList(); drawAvatars(); return@setPositiveButton }
                 val next = avatars.firstOrNull(); if (next != null) switchTo(next.id) else use("", null)
             }.show()

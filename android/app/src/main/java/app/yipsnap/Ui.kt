@@ -62,10 +62,14 @@ class Icon(d: String, private val size: Int, private val solid: Boolean = false,
         val TIMER = o(13f, 16f, 9f) + "M13 11V16M10.5 3.5H15.5M21 6.5L23 8.500"
         val SET = o(14f, 14f, 3.7f) + "M12 3l-.6 3l-2.1 .9l-2.6 -1.7l-2.8 2.8l1.7 2.6l-.9 2.1l-3 .6v2l3 .6l.9 2.1l-1.7 2.6l2.8 2.8l2.6 -1.7l2.1 .9l.6 3h4l.6 -3l2.1 -.9l2.6 1.7l2.8 -2.8l-1.7 -2.6l.9 -2.1l3 -.6v-2l-3 -.6l-.9 -2.1l1.7 -2.6l-2.8 -2.8l-2.6 1.7l-2.1 -.9l-.6 -3z"
         const val FLIP = "M4.5 12A10 10 0 0 1 22 8L24 10.5M24 4.5V10.5H18M23.5 16A10 10 0 0 1 6 20L4 17.5M4 23.5V17.5H10"
+        val TOOLS = "M4 7.5H13M18 7.5H24M4 14H6M11 14H24M4 20.5H16M21 20.5H24" + o(15.5f, 7.5f, 2.5f) + o(8.5f, 14f, 2.5f) + o(18.5f, 20.5f, 2.5f)
+        const val LOCK = "M7 13H21V23H7zM10 13V9A4 4 0 0 1 18 9V13"
         const val CLOSE = "M7 7L21 21M21 7L7 21"
         const val RESET = "M6 8.5A10 10 0 1 1 4 14M5.5 3.5V9H11"
         const val SWAP = "M5 10H22M17 5L22 10L17 15M23 19H6M11 14L6 19L11 24"
         const val PLAY = "M10 6.5V21.5L22 14z"
+        const val CHECK = "M7 14.5L12 19.5L21.5 9"
+        const val BACK = "M23 14H5.5M13 6L5 14L13 22"
         const val PLUS = "M14 5V23M5 14H23"
     }
 }
@@ -95,6 +99,46 @@ class RecordButton(c: Context) : View(c) {
     }
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (!isEnabled) .45f else if (isPressed) .75f else 1f }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** Shows where the camera focuses, with a sun beside it that slides up and down for a brighter or darker picture. */
+@SuppressLint("ViewConstructor")
+class FocusRing(c: Context, private val moved: (Float) -> Unit, private val still: () -> Unit) : View(c) {
+    private val d = resources.displayMetrics.density; private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sun = Icon(Icon.LIGHT, 0, width = 2.2f).apply { setTint(Style.accent) }; private val lock = Icon(Icon.LOCK, 0, width = 2.6f).apply { setTint(Style.dark) }
+    private var x0 = -1f; private var y0 = 0f; private var from = 0f; private var start = 0f; private var dragging = false
+    var locked = false; private set
+    private val gone = Runnable { animate().alpha(0f).setDuration(350).withEndAction { if (!locked) { hide(); still() } }.start() }
+    init { visibility = GONE }
+
+    fun show(x: Float, y: Float, lock: Boolean) {
+        x0 = x; y0 = y; locked = lock; dragging = false; contentDescription = if (lock) "Focus and exposure locked" else "Focus point"
+        visibility = VISIBLE; wake(); invalidate()
+    }
+    fun hide() { removeCallbacks(gone); animate().cancel(); locked = false; dragging = false; visibility = GONE; alpha = 1f }
+    /** Shows the lock again, at the place that was held or else in the middle. */
+    fun again() { val v = parent as View; if (x0 < 0) show(v.width / 2f, v.height * .4f, true) else show(x0, y0, true) }
+    fun forget() { hide(); x0 = -1f }
+    private fun wake() { removeCallbacks(gone); animate().cancel(); alpha = 1f; if (!locked && !dragging) postDelayed(gone, 5000) }
+    override fun onDetachedFromWindow() { removeCallbacks(gone); super.onDetachedFromWindow() }
+
+    private val sunX get() = if (x0 + 106 * d < width) x0 + 80 * d else x0 - 80 * d
+    private val sunY get() = y0.coerceIn(minOf(120 * d, height / 2f), maxOf(height - 120 * d, height / 2f))
+    override fun onDraw(c: Canvas) {
+        p.setShadowLayer(3 * d, 0f, d, Color.argb(150, 0, 0, 0)); p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f * d; p.color = -1
+        c.drawCircle(x0, y0, 42 * d, p); c.drawLine(sunX, sunY - 76 * d, sunX, sunY + 76 * d, p); p.clearShadowLayer(); p.style = Paint.Style.FILL
+        fun badge(icon: Icon, x: Float, y: Float, r: Float, s: Float, fill: Int) { p.color = fill; c.drawCircle(x, y, r * d, p); icon.setBounds((x - s * d).toInt(), (y - s * d).toInt(), (x + s * d).toInt(), (y + s * d).toInt()); icon.draw(c) }
+        badge(sun, sunX, sunY - Settings["ev"] * 38 * d, 18f, 13f, Style.firm)
+        if (locked) badge(lock, x0, y0 + 42 * d, 15f, 10f, Style.accent)
+    }
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { if (abs(e.x - sunX) > 28 * d || abs(e.y - sunY) > 96 * d) return false; dragging = true; from = e.y; start = Settings["ev"]; wake() }
+            MotionEvent.ACTION_MOVE -> { moved(Math.round((start - (e.y - from) / (38 * d)).coerceIn(-2f, 2f) * 10) / 10f); invalidate() }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { dragging = false; wake() }
+        }
+        return true
+    }
 }
 
 /** Round means avatar: a face in a ring. */

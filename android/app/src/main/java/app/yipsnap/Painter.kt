@@ -13,6 +13,8 @@ import kotlin.math.tan
 /** All drawing of picture plus avatar. Used for the live view, for recording and for finished clips. */
 class Painter {
     val look = Look()
+    /** The contrast, colours and white balance from the camera panel. Only for pictures from the camera, not for files. */
+    var graded = false
     var w = 0; private set
     var h = 0; private set
     private var headP = 0; private var mixP = 0; private var film = 0; private var layer = 0
@@ -107,6 +109,8 @@ class Painter {
         val (tx, ty) = Shaders.turn(turn); G.glUniform3fv(u("turnX"), 1, tx, 0); G.glUniform3fv(u("turnY"), 1, ty, 0)
         G.glUniform1f(u("mirror"), if (mirror) 1f else 0f); G.glUniform2f(u("px"), 1f / w, 1f / h)
         G.glUniform1f(u("soft"), if (plain) 0f else look.soft); G.glUniform1f(u("shadow"), if (plain) 0f else look.shadow)
+        val warm = if (graded) Settings["white"] / 100 else 0f
+        G.glUniform4f(u("grade"), if (graded) Settings["contrast"] / 100 else 1f, if (graded) Settings["saturation"] / 100 else 1f, 1 + warm * .25f, 1 - warm * .25f)
         if (head != null) {
             val p = M4.point(M4.perspective(FOV, w / h.toFloat(), 1f, 1000f), head[12], head[13], head[14])
             G.glUniform2f(u("mid"), p[0] / p[3] * .5f + .5f, p[1] / p[3] * .5f + .5f)

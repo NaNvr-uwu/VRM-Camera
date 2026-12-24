@@ -61,8 +61,8 @@ class Photos(private val context: Context) {
     }
 
     /** Draws the picture with the avatar and saves it. The gallery shows it only after `publish`. */
-    fun make(f: Frame, avatar: Avatar?, on: Boolean, name: String): Uri {
-        val b = draw(f, avatar, on); val r = context.contentResolver
+    fun make(f: Frame, avatar: Avatar?, on: Boolean, name: String, graded: Boolean = false): Uri {
+        val b = draw(f, avatar, on, graded); val r = context.contentResolver
         val uri = r.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"); put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
             put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
@@ -73,12 +73,12 @@ class Photos(private val context: Context) {
         return uri
     }
 
-    private fun draw(f: Frame, avatar: Avatar?, on: Boolean): Bitmap {
+    private fun draw(f: Frame, avatar: Avatar?, on: Boolean, graded: Boolean): Bitmap {
         val k = min(1f, OUT / max(f.w, f.h).toFloat()); val w = max(1, (f.w * k).toInt()); val h = max(1, (f.h * k).toInt())
         val q = min(1f, LAYER / max(w, h).toFloat()) // the head is drawn a little smaller than a very large picture, to save memory
         val egl = Egl(); val painter = Painter(); var sheet: android.opengl.EGLSurface? = null
         try {
-            painter.start(); painter.setAvatar(avatar); avatar?.bounce(null, 0f)
+            painter.graded = graded; painter.start(); painter.setAvatar(avatar); avatar?.bounce(null, 0f)
             painter.picture(f.picture); painter.size(max(1, (w * q).toInt()), max(1, (h * q).toInt())); painter.look.learn(f.light, 1f)
             painter.head(f.head, f.raw?.let { Face.shape(it) } ?: emptyMap(), .033f, on)
             sheet = egl.sheet(w, h); egl.use(sheet); painter.blend(f.head, f.turn, false, 0, 0, w, h)

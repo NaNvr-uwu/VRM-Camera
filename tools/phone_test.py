@@ -22,7 +22,9 @@ NAMES = {
     9: 'Name, icon and version are right',
     10: 'Take a picture and find it in the gallery',
     11: 'Put the avatar on a photo from the phone',
-    12: 'Dynamic lighting gives the avatar the light of the room',
+    12: 'Select several items in the gallery, share and delete them',
+    13: 'Focus, exposure and colours of the camera',
+    14: 'Dynamic lighting gives the avatar the light of the room',
 }
 say = functools.partial(print, flush=True)
 
@@ -468,16 +470,24 @@ def test9():
     return f'YipSnap {found[1]}, golden star'
 
 
+def camera_starts():
+    """How often the app has started or stopped the camera so far."""
+    time.sleep(3)
+    return int(re.findall(r'starts (\d+)', log('AVATAR'))[-1])
+
+
 def test10():
-    """Switches to Picture, takes a picture with the timer and opens it in the gallery. Checks that it is saved, upright, shows the avatar and carries no hidden notes. Then looks at File and goes back to Video."""
+    """Switches to Picture without the camera starting again, takes a picture with the timer and opens it in the gallery. Checks that it is saved, upright, shows the avatar and carries no hidden notes. Then looks at File and goes back to Video."""
     from check_video import shows_test_head
     before = saved('.jpg')
     start(demo=True, wait=3)
     home = ready()
     doing('switching to Picture')
+    starts = camera_starts()
     tap('Picture', home)
     nodes = wait_for('Take a picture', 'Timer: 3 seconds')
-    time.sleep(5); picture('10a-picture-mode')
+    need(camera_starts() == starts, 'the camera started again when switching to Picture', 'the camera kept running when switching to Picture')
+    time.sleep(2); picture('10a-picture-mode')
     doing('taking a picture')
     tap('Take a picture', nodes, pause=1); picture('10b-countdown')
     p = saved_picture(before)
@@ -495,12 +505,14 @@ def test10():
     need(shows_test_head(picture('10e-opened')), 'the gallery does not show the picture', 'the gallery shows the picture')
     tap('Close', nodes)
     doing('switching to File and back to Video')
-    tap('File', wait_for('File', 'Take a picture'))
+    nodes = wait_for('File', 'Take a picture'); starts = camera_starts()
+    tap('File', nodes)
     nodes = wait_for('Open a file', 'Fit')
     picture('10f-file-mode')
     need(not look('Timer*', nodes) and not look('Switch camera', nodes), 'the timer or the camera switch still shows in File', 'File shows neither timer nor camera switch')
     tap('Video', nodes)
     wait_for('Record', 'Timer*', 'Switch camera')
+    need(camera_starts() == starts, 'the camera started again when switching to File or Video', 'the camera kept running through File and Video')
     return f'{p.width} x {p.height}, avatar visible, in the gallery'
 
 
@@ -529,6 +541,143 @@ def test11():
 
 
 def test12():
+    """Makes three videos and a picture, opens the gallery and tries the filter. Then selects two videos with Multi-select, shares them, and deletes them. Checks that only these two are gone. It does not send anything to another app."""
+    doing('making three videos and a picture')
+    start(demo=True, wait=0, rounds=3)
+    end = time.time() + 120
+    while 'done, 3 saved' not in log('ROUNDS'):
+        need(time.time() < end, f'the three recordings were not finished after 2 minutes. {log("AVATAR")[-300:]}')
+        time.sleep(3)
+    pictures_before = saved('.jpg')
+    tap('Picture', ready())
+    tap('Take a picture', wait_for('Take a picture'))
+    saved_picture(pictures_before)
+    clips, photos = videos(), saved('.jpg')
+
+    doing('trying the filter')
+    tap('Your gallery', wait_for('Your gallery', 'Take a picture'))
+    nodes = wait_for('Multi-select', 'All', 'Videos', 'Pictures')
+    need(not look('Share', nodes), 'Share shows although Multi-select is off')
+    picture('12a-all')
+    tap('Pictures', nodes); picture('12b-pictures')
+    tap('Videos', nodes); picture('12c-videos')
+
+    doing('selecting two videos')
+    a, b, c, d = look('Videos', nodes)['box']
+    row = d + 200  # inside the first row, just below the filter
+    tap('Multi-select', nodes)
+    nodes = wait_for('Tap to select', 'Select all', 'Delete', 'Share')
+    need(look('Delete', nodes)['enabled'] == 'false', 'Delete can be tapped although nothing is selected')
+    for x in (198, 540):
+        shell(f'input tap {x} {row}'); time.sleep(1)
+    nodes = wait_for('2 selected'); picture('12d-two-selected')
+    tap('Select all', nodes)
+    nodes = wait_for(f'{len(clips)} selected', 'Unselect all'); picture('12e-all-selected')
+    say(f'  ✓ Select all takes the {len(clips)} videos and no picture')
+    tap('Unselect all', nodes); wait_for('Tap to select')
+    for x in (198, 540):
+        shell(f'input tap {x} {row}'); time.sleep(1)
+    nodes = wait_for('2 selected')
+
+    doing('sharing the two videos')
+    tap('Share', nodes, pause=4)
+    there = shell('dumpsys activity activities')
+    need('CHOOSER' in there or 'hooserActivity' in there, "Android's window for sharing did not open", "Android's window for sharing opens")
+    picture('12f-sharing')
+    shell('input keyevent 4'); time.sleep(2)
+
+    doing('deleting the two videos')
+    nodes = wait_for('2 selected')
+    tap('Delete', nodes)
+    nodes = wait_for('Delete 2 items?', '2 videos are removed*'); picture('12g-question')
+    button = next((t for t in ('Delete 2', 'DELETE 2') if look(t, nodes)), None)
+    need(button, 'the question has no button "Delete 2"')
+    tap(button, nodes, pause=4)
+    picture('12h-after')
+    need(len(videos()) == len(clips) - 2, f'{len(clips) - len(videos())} videos were deleted instead of 2', 'two videos are gone')
+    newest = sorted(clips, key=lambda f: f[-19:])[-2:]  # by the date and time in the name
+    need(sorted(clips) == sorted(videos() + newest), 'the wrong videos were deleted', 'they are the two newest, which were selected')
+    need(saved('.jpg') == photos, 'a picture was deleted too', 'the pictures are still there')
+    listed = re.search(r'(\d+) in the list', log('VIDEOS'))
+    need(listed and int(listed[1]) == len(clips) - 2, 'the gallery still lists the deleted videos', 'the gallery no longer lists them')
+    need(not look('Share', wait_for('Multi-select')), 'Multi-select is still on after deleting', 'Multi-select is off again')
+
+    doing('holding an item, and going back')
+    shell(f'input swipe 198 {row} 198 {row} 1200'); time.sleep(1)
+    wait_for('1 selected'); shell('input keyevent 4'); time.sleep(1)
+    need(not look('1 selected', wait_for('Multi-select')), 'the back key did not turn Multi-select off', 'holding turns it on, the back key turns it off')
+    return 'filter, Select all, sharing window, two of the videos deleted'
+
+
+def test13():
+    """Holds the picture to lock the focus, slides the sun up, and takes all colour out with a slider of the camera panel. Checks that the numbers follow and that the live picture and a taken picture are grey. The emulated camera cannot show whether focusing really makes anything sharper."""
+    import numpy as np
+    def colour(p):
+        a = np.asarray(p.convert('RGB').resize((90, 90)), float)
+        return float((a.max(2) - a.min(2)).mean())
+    middle = (150, 250, 930, 1000)  # the picture, without the buttons
+    number = lambda name, nodes: float(look(f'{name}, exact number', nodes)['text'])
+    def ring(p):
+        """How much of the white focus ring around (400, 700) is there, from 0 to 1."""
+        a = np.asarray(p, int); t = np.linspace(0, 2 * np.pi, 120, endpoint=False)
+        return max(float((a[(700 + r * np.sin(t)).astype(int), (400 + r * np.cos(t)).astype(int)].min(1) > 225).mean()) for r in range(106, 115))
+    before = saved('.jpg')
+    start(demo=True, wait=0)
+    home = ready()
+    p = picture('13a-before'); live = colour(p.crop(middle)); none = ring(p)
+    doing('tapping the picture to focus')
+    began = time.time(); shell('input tap 400 700')
+    seen = []
+    while time.time() < began + 4.5:
+        p = picture('13b-focus'); seen.append((round(time.time() - began, 1), round(ring(p), 2)))
+        if seen[-1][1] > .7:
+            break
+    say(f'Focus ring: {none:.2f} before the tap, then (seconds, how much of it) {seen}. {(re.search(r"exposure .*? aimed .*? video", log("AVATAR")) or [""])[0][:-6]}')
+    need(none < .3 and seen[-1][1] > .7, 'the focus ring does not appear after a tap', 'the focus ring appears')
+    doing('holding the picture to lock focus and exposure')
+    time.sleep(8)
+    need(ring(picture('13b-later')) < .3, 'the focus ring does not fade', 'the focus ring fades by itself')
+    shell('input swipe 400 700 400 700 1200'); time.sleep(2)
+    wait_for('Focus and exposure locked')
+    say('  ✓ holding the picture locks')
+    doing('sliding the sun up')
+    shell('input swipe 610 700 610 600 1500'); time.sleep(2); picture('13c-locked')
+    how = re.search(r'exposure .*? aimed .*? video', log('AVATAR'))
+    say(f'The app says: {how and how[0][:-6]}')
+    doing('opening the camera tools')
+    tap('Camera tools', home)
+    nodes = wait_for('Exposure', 'Contrast', 'Saturation, exact number', 'White balance', 'Close')
+    need(abs(number('Exposure', nodes) - 1) <= .1, f'the sun was moved to 1, but the exposure is {number("Exposure", nodes):g}', 'the Exposure slider follows the sun')
+    doing('taking all colour out')
+    tap('Saturation, exact number', nodes); shell('input text 0'); time.sleep(1); shell('input keyevent 66'); time.sleep(3)
+    grey = colour(picture('13d-look').crop(middle))
+    say(f'Colour in the live picture: {live:.1f} before, {grey:.1f} now')
+    need(live > 6 and grey < 3, 'the Saturation slider does not change the picture', 'the live picture is grey')
+    doing('releasing the lock')
+    tap('Focus', nodes)
+    nodes = wait_for('Lock focus and exposure, on', 'Close'); picture('13e-focus-panel')
+    tap('Lock focus and exposure, on', nodes)
+    tap('Close', wait_for('Lock focus and exposure, off', 'Close'))
+    say('  ✓ the lock can be released')
+    doing('taking a grey picture')
+    tap('Picture', home)
+    tap('Take a picture', wait_for('Take a picture'))
+    p = saved_picture(before); keep(p, '13f-grey-picture')
+    need(colour(p) < 3, 'the taken picture is not grey', 'the taken picture is grey too')
+    doing('going back to normal')
+    tap('Camera tools', wait_for('Camera tools', 'Take a picture'))
+    nodes = wait_for('Look', 'Close')
+    tap('Look', nodes)
+    tap('Reset look', wait_for('Reset look'))
+    nodes = wait_for('Saturation, exact number', 'Close')
+    need(number('Saturation', nodes) == 100 and number('Exposure', nodes) == 0, 'the sliders did not go back to normal', 'the sliders are back to normal')
+    tap('Close', nodes)
+    tap('File', home)
+    need(not look('Camera tools', wait_for('Open a file')), 'the camera tools still show in File', 'File shows no camera tools')
+    return 'lock, sun and sliders work, in the live picture and in a taken one'
+
+
+def test14():
     """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, first without and then with dynamic lighting. Checks that the switch works and that the avatar turns pink on the left and blue on the right."""
     import numpy as np
     subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
@@ -548,7 +697,7 @@ def test12():
         heads.append(p.crop([int(v * k) for v in (400, 600, 1300, 1700)]).resize((450, 550)))
         return (l[0] - l[2]) - (r[0] - r[2])
     doing('saving the photo without dynamic lighting')
-    off = colours('12a-off')
+    off = colours('14a-off')
     doing('switching dynamic lighting on')
     start(demo=True)
     home = ready()
@@ -556,13 +705,13 @@ def test12():
     nodes = wait_for('Dynamic lighting, off', 'Match room', 'Close')
     tap('Dynamic lighting, off', nodes)
     nodes = wait_for('Dynamic lighting, on', 'Close')
-    picture('12b-switched-on')
+    picture('14b-switched-on')
     tap('Close', nodes)
     doing('saving the same photo with dynamic lighting')
-    on = colours('12c-on')
+    on = colours('14c-on')
     say(f'Difference between left and right: {off:.0f} without, {on:.0f} with dynamic lighting')
     from PIL import Image
-    both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '12d-off-and-on')
+    both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '14d-off-and-on')
     need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
     return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
 
