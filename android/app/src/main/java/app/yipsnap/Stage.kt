@@ -38,6 +38,10 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     private var beat = 0
     /** Blur the picture whenever there is no face to put the avatar on. */
     @Volatile var hideLost = true
+    @Volatile private var wanted: ((Frame) -> Unit)? = null
+    private var lit: Light? = null
+    /** Gives a copy of the next live picture with everything known about it. Called on the drawing thread. */
+    fun grab(then: (Frame) -> Unit) { wanted = then }
     private var sure: Frame? = null // the last picture with a face
 
     init {
@@ -105,6 +109,8 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             val dt = if (s != null) .033f else ((f.taken - lastTime) / 1e9f).coerceIn(.008f, .1f); lastTime = f.taken
             if (last?.mirror != f.mirror || (last !== f && s != null)) painter.look.forget()
             painter.look.learn(f.light, .3f)
+            if (f.light != null) lit = f.light
+            val ask = if (s == null) wanted else null; val copy = if (ask != null) f.picture.copy(Bitmap.Config.ARGB_8888, false) else null
             if (s == null) giveBack(f.picture)
             // A face that is missing for a blink keeps its place; after that it counts as lost.
             if (s == null) {
@@ -112,6 +118,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
                 if (f.head != null) sure = f else if (k != null && k.mirror == f.mirror && f.taken - k.taken < 150_000_000L) { f.head = k.head; f.raw = k.raw }
                 f.hide = hideLost && f.head == null
             }
+            if (ask != null && copy != null) { wanted = null; ask(Frame(copy, f.turn, f.mirror, f.taken, f.born).also { it.head = f.head; it.raw = f.raw; it.light = lit }) }
             painter.head(if (f.hide) null else f.head, f.shapes?.invoke() ?: Face.shape(f.raw ?: emptyMap(), if (s == null) talk(f) else 0f, if (s == null) swing(f) else 0f, if (s == null) voice.at(f.taken / 1000) else null), dt, avatarOn)
             last = f
             if (s == null) {

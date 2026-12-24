@@ -1,6 +1,6 @@
 # YipSnap
 
-Android app that puts a 3D avatar head over your face, live, in recordings and in existing videos. Everything runs on your phone, and the app has no internet access.
+Android app that puts a 3D avatar head over your face, live, in recordings and pictures, and in videos and photos you already have. Everything runs on your phone, and the app has no internet access.
 No avatar is included: load your own head file (GLB or VRM with ARKit blendshapes). Do not commit avatar files here.
 
 [Download the app](https://github.com/NaNvr-uwu/YipSnap/releases/download/native-app/yipsnap.apk) (test version, Android 10 or newer)

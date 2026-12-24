@@ -14,6 +14,8 @@ import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -65,8 +67,12 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
+    /** Takes single large pictures; only there in picture mode. */
+    private var stills: ImageCapture? = null
+
+    /** `photos` also gets the camera ready for large single pictures. */
     @OptIn(ExperimentalCamera2Interop::class)
-    fun start(useFront: Boolean, large: Boolean) {
+    fun start(useFront: Boolean, large: Boolean, photos: Boolean = false) {
         front = useFront; val id = ++session
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -84,7 +90,13 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                     Camera2Interop.Extender(builder).setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 30))
                 val analysis = builder.build()
                 analysis.setAnalyzer(copier) { take(it, useFront) }
-                provider.unbindAll()
+                provider.unbindAll(); stills = null
+                if (photos) try {
+                    val c = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setFlashMode(ImageCapture.FLASH_MODE_OFF)
+                        .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()
+                    provider.bindToLifecycle(owner, choice, analysis, c); stills = c; return@addListener
+                } catch (_: Exception) { provider.unbindAll() } // this phone cannot do both at once: pictures then come from the live view
                 provider.bindToLifecycle(owner, choice, analysis)
             } catch (e: Exception) { onProblem("The camera could not start: ${e.message}") }
         }, ContextCompat.getMainExecutor(context))
@@ -93,6 +105,15 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     fun stop() {
         val id = ++session; val future = ProcessCameraProvider.getInstance(context)
         future.addListener({ if (id == session) try { future.get().unbindAll() } catch (_: Exception) {} }, ContextCompat.getMainExecutor(context))
+    }
+    /** Takes one large picture. Gives null if the camera cannot. */
+    fun shoot(done: (Frame?) -> Unit) {
+        val s = stills; if (s == null || closed) { done(null); return }; val mirror = front
+        s.takePicture(copier, object : ImageCapture.OnImageCapturedCallback() {
+            override fun onCaptureSuccess(image: ImageProxy) = done(try { image.use { val b = it.toBitmap(); val now = SystemClock.elapsedRealtimeNanos()
+                Frame(if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false), it.imageInfo.rotationDegrees, mirror, now, now) } } catch (_: Throwable) { null })
+            override fun onError(e: ImageCaptureException) = done(null)
+        })
     }
     fun giveBack(b: Bitmap) { spare += b }
 

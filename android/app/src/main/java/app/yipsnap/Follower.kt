@@ -12,17 +12,17 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 
 class Found(val head: FloatArray?, val raw: Map<String, Float>?, val light: Light?)
 
-/** Finds one face in upright pictures. Make it, use it and close it on the same thread, with rising times. */
-class Follower(context: Context) {
+/** Finds one face in upright pictures. Make it, use it and close it on the same thread, with rising times. `single` is for pictures that have nothing to do with each other. */
+class Follower(context: Context, private val single: Boolean = false) {
     private val tiny = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
     private val pixels = IntArray(48 * 48)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val tracker = FaceLandmarker.createFromOptions(context, FaceLandmarker.FaceLandmarkerOptions.builder()
         .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").setDelegate(Delegate.CPU).build())
-        .setRunningMode(RunningMode.VIDEO).setNumFaces(1).setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true).build())
+        .setRunningMode(if (single) RunningMode.IMAGE else RunningMode.VIDEO).setNumFaces(1).setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true).build())
 
     fun follow(s: Bitmap, ms: Long, wantLight: Boolean): Found {
-        val r = tracker.detectForVideo(BitmapImageBuilder(s).build(), ms)
+        val p = BitmapImageBuilder(s).build(); val r = if (single) tracker.detect(p) else tracker.detectForVideo(p, ms)
         val points = r.faceLandmarks().firstOrNull()
         return Found(r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { M4.columns(it) },
             r.faceBlendshapes().orElse(null)?.firstOrNull()?.associateTo(HashMap()) { it.categoryName() to it.score() }?.also { m -> if (points != null) { m["lipGap"] = gap(points, s.width, s.height); r.facialTransformationMatrixes().orElse(null)?.firstOrNull()?.let { h -> m["lipCorner"] = corner(points, s.width, s.height, M4.columns(h)) } } },

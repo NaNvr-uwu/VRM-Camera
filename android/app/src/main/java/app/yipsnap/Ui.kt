@@ -70,17 +70,28 @@ class Icon(d: String, private val size: Int, private val solid: Boolean = false,
     }
 }
 
-/** The big round button: record, stop, or cancel the countdown. */
+/** The big round button: record, take a picture, open a file, stop, or cancel the countdown. */
 class RecordButton(c: Context) : View(c) {
     var running = false; set(v) { field = v; invalidate() }
+    /** 0 records a video, 1 takes a picture, 2 opens a file. */
+    var mode = 0; set(v) { field = v; invalidate() }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    // An open folder on a 48 by 48 field: its back, its front and a plus.
+    private val back = path("M4 12.5A4 4 0 0 1 8 8.5H17.2A4 4 0 0 1 20.2 9.9L22.8 12.8H37A4 4 0 0 1 41 16.8V37H4Z")
+    private val front = path("M10.6 22.6A3.5 3.5 0 0 1 14 20H44.2A2.6 2.6 0 0 1 46.7 23.3L42.9 37.2A3.8 3.8 0 0 1 39.2 40H7.6A2.6 2.6 0 0 1 5.1 36.7Z")
+    private val plus = path("M25.5 25V35M20.5 30H30.5")
+    private fun path(d: String): Path = androidx.core.graphics.PathParser.createPathFromPathData(d)
     init { isClickable = true; isFocusable = true }
     override fun onDraw(c: Canvas) {
         val u = width / 78f; val m = width / 2f
         p.style = Paint.Style.FILL; p.color = Color.argb(60, 0, 0, 0); c.drawCircle(m, m, m - u, p)
         p.style = Paint.Style.STROKE; p.strokeWidth = 4 * u; p.color = -1; c.drawCircle(m, m, m - 2 * u, p)
-        p.style = Paint.Style.FILL; p.color = Color.rgb(238, 36, 52)
+        p.style = Paint.Style.FILL; p.color = if (running || mode == 0) Color.rgb(238, 36, 52) else if (mode == 1) -1 else Style.accent
         if (running) c.drawRoundRect(m - 16 * u, m - 16 * u, m + 16 * u, m + 16 * u, 8 * u, 8 * u, p) else c.drawCircle(m, m, 29 * u, p)
+        if (running || mode != 2) return
+        val k = 40 * u / 48; c.save(); c.translate(m - 24 * k, m - 24 * k); c.scale(k, k); p.strokeJoin = Paint.Join.ROUND; p.strokeCap = Paint.Cap.ROUND
+        p.color = Style.dark; c.drawPath(back, p); p.color = Color.rgb(255, 241, 223); c.drawPath(front, p)
+        p.style = Paint.Style.STROKE; p.color = Style.dark; p.strokeWidth = 2.2f; c.drawPath(front, p); p.strokeWidth = 3.4f; c.drawPath(plus, p); c.restore()
     }
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (!isEnabled) .45f else if (isPressed) .75f else 1f }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
@@ -111,7 +122,7 @@ class AvatarButton(c: Context, private val badge: Boolean) : View(c) {
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
 }
 
-/** A stack means videos: clips lying on each other, with a play sign and the length of the newest. */
+/** A stack means the gallery: videos and pictures lying on each other. A video on top has a play sign and its length. */
 class VideosButton(c: Context) : View(c) {
     var picture: Bitmap? = null; var length = ""
     fun show(b: Bitmap?, l: String) { picture = b; length = l; invalidate() }
@@ -130,8 +141,9 @@ class VideosButton(c: Context) : View(c) {
             }
             p.style = Paint.Style.STROKE; p.strokeWidth = 2 * d; p.color = if (i == 0) -1 else Color.argb(if (i == 1) 210 else 130, 255, 255, 255); c.drawRoundRect(b, r, r, p)
         }
+        if (length.isEmpty()) return
         p.style = Paint.Style.FILL; p.color = Color.argb(158, 0, 0, 0); val m = d + w / 2; val n = 11 * d + h / 2; c.drawCircle(m, n, 13 * d, p); val s = 9 * d; play.setBounds((m - s).toInt(), (n - s).toInt(), (m + s).toInt(), (n + s).toInt()); play.draw(c)
-        if (length.isNotEmpty()) { p.color = -1; p.textSize = 13 * d; p.typeface = Style.letters(context, 600); p.textAlign = Paint.Align.RIGHT; p.setShadowLayer(3 * d, 0f, d, Color.BLACK); c.drawText(length, w - 3 * d, 11 * d + h - 6 * d, p); p.clearShadowLayer() }
+        p.color = -1; p.textSize = 13 * d; p.typeface = Style.letters(context, 600); p.textAlign = Paint.Align.RIGHT; p.setShadowLayer(3 * d, 0f, d, Color.BLACK); c.drawText(length, w - 3 * d, 11 * d + h - 6 * d, p); p.clearShadowLayer()
     }
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (isPressed) .7f else 1f }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"

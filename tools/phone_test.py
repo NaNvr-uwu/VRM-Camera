@@ -20,6 +20,8 @@ NAMES = {
     7: 'Each avatar keeps its own sliders, and copying works',
     8: 'Replacing an avatar file keeps its sliders',
     9: 'Name, icon and version are right',
+    10: 'Take a picture and find it in the gallery',
+    11: 'Put the avatar on a photo from the phone',
 }
 say = functools.partial(print, flush=True)
 
@@ -158,8 +160,33 @@ def type_size(number, nodes):
     time.sleep(1)
 
 
+def saved(kind):
+    """The files of this kind that the app has saved."""
+    there = shell(f'[ -d {VIDEOS} ] && echo yes', check=False).strip()
+    return sorted(f for f in shell(f'ls {VIDEOS}', check=False).split() if f.endswith(kind)) if there else []
+
+
 def videos():
-    return sorted(shell(f'ls {VIDEOS}', check=False).split()) if shell(f'[ -d {VIDEOS} ] && echo yes', check=False).strip() else []
+    return saved('.mp4')
+
+
+def saved_picture(before):
+    """Waits for a new saved picture and looks at it closely."""
+    from PIL import Image
+    import numpy as np
+    end = time.time() + 90
+    while not (new := [p for p in saved('.jpg') if p not in before]):
+        need(time.time() < end, f'no picture was saved. {log("AVATAR")[-300:]}')
+        time.sleep(2)
+    time.sleep(3)
+    p = Image.open(fetch(new[-1], '/tmp/picture.jpg'))
+    p.load()
+    say(f'Picture: {p.width} x {p.height}')
+    need(not p.getexif(), f'the picture carries hidden notes: {dict(p.getexif())}', 'the picture carries no hidden notes, such as a place')
+    need(p.width < p.height, 'the picture is not upright', 'the picture is upright')
+    g = np.asarray(p.convert('L'), float)
+    need(g.mean() > 12 and g.std() > 4, 'the picture is black or empty', 'the picture is not empty')
+    return p
 
 
 def fetch(name, to):
@@ -244,7 +271,7 @@ def test3():
 
 
 def test4():
-    """Taps through Fit, Face, Light, Settings, Avatars and Your videos, and plays a video. Checks that each one shows what belongs there."""
+    """Taps through Fit, Face, Light, Settings, Avatars and Your gallery, and plays a video. Checks that each one shows what belongs there."""
     import numpy as np
     start(demo=True, wait=3)
     home = ready()
@@ -262,8 +289,8 @@ def test4():
     doing('opening Avatars')
     tap('Avatar: *', home); nodes = wait_for('Avatars', 'Close'); picture('4e-avatars'); tap('Close', nodes)
     say('  ✓ Avatars opens')
-    doing('opening Your videos and playing the first one')
-    tap('Your videos', home); time.sleep(2); picture('4f-videos')
+    doing('opening Your gallery and playing the first video')
+    tap('Your gallery', home); time.sleep(2); picture('4f-gallery')
     shell('input tap 180 580')  # the first video; the names of the small pictures cannot be read from outside
     time.sleep(4)
     shots = [picture(f'4{k}-playing') for k in 'ghi']  # about a second apart
@@ -275,7 +302,7 @@ def test4():
     change = max(np.abs(a - b).mean(), np.abs(b - c).mean())
     say(f'Change between the pictures: {change:.1f}')
     need(change > .5, 'the video does not play, its picture stands still', 'the video plays')
-    return 'Fit, Face, Light, Settings, Avatars and Your videos'
+    return 'Fit, Face, Light, Settings, Avatars and Your gallery'
 
 
 def test5():
@@ -290,8 +317,8 @@ def test5():
     need(int(done[1]) == 10, f'only {done[1]} of 10 recordings were saved. {log("AVATAR")[-300:]}', 'ten recordings were saved')
     need(len(videos()) == before + 10, f'10 recordings were saved, but {len(videos()) - before} new files are on the phone')
     home = ready()
-    doing('opening Your videos')
-    tap('Your videos', home)
+    doing('opening Your gallery')
+    tap('Your gallery', home)
     time.sleep(3)
     picture('5-list')
     doing('comparing the list with the files on the phone')
@@ -438,6 +465,66 @@ def test9():
     say(f'Icon: {gold:.0f} % of it is gold')
     need(gold > 4, 'the icon is not the golden star', 'the golden star icon')
     return f'YipSnap {found[1]}, golden star'
+
+
+def test10():
+    """Switches to Picture, takes a picture with the timer and opens it in the gallery. Checks that it is saved, upright, shows the avatar and carries no hidden notes. Then looks at File and goes back to Video."""
+    from check_video import shows_test_head
+    before = saved('.jpg')
+    start(demo=True, wait=3)
+    home = ready()
+    doing('switching to Picture')
+    tap('Picture', home)
+    nodes = wait_for('Take a picture', 'Timer: 3 seconds')
+    time.sleep(5); picture('10a-picture-mode')
+    doing('taking a picture')
+    tap('Take a picture', nodes, pause=1); picture('10b-countdown')
+    p = saved_picture(before)
+    keep(p, '10c-the-picture')
+    need(shows_test_head(p), 'the avatar is missing in the picture', 'the avatar is in the picture')
+    line = log('AVATAR'); how = line[line.index(' last ') + 6:]
+    say(f'The app says: {how}')
+    need(how.endswith('large'), 'the picture came from the live view and not from a large picture of the camera', 'it is a large picture of the camera')
+    doing('opening the picture in the gallery')
+    tap('Your gallery', wait_for('Your gallery', 'Take a picture')); time.sleep(2); picture('10d-gallery')
+    listed = re.search(r'(\d+) pictures', log('VIDEOS'))
+    need(listed and int(listed[1]) == len(saved('.jpg')), f'{len(saved(".jpg"))} pictures are on the phone, but the app lists {listed and listed[1]}', 'every picture on the phone is in the gallery')
+    shell('input tap 180 580')  # the first item, which is the new picture
+    nodes = wait_for('Your picture', 'Share', 'Delete')
+    need(shows_test_head(picture('10e-opened')), 'the gallery does not show the picture', 'the gallery shows the picture')
+    tap('Close', nodes)
+    doing('switching to File and back to Video')
+    tap('File', wait_for('File', 'Take a picture'))
+    nodes = wait_for('Open a file', 'Fit')
+    picture('10f-file-mode')
+    need(not look('Timer*', nodes) and not look('Switch camera', nodes), 'the timer or the camera switch still shows in File', 'File shows neither timer nor camera switch')
+    tap('Video', nodes)
+    wait_for('Record', 'Timer*', 'Switch camera')
+    return f'{p.width} x {p.height}, avatar visible, in the gallery'
+
+
+def test11():
+    """Opens a sideways-stored photo of a real face and puts the avatar on it. Checks that the result is upright, shows the avatar on the face and does not keep the place where the photo was taken. Android's own window for choosing a file is not part of this."""
+    from check_video import shows_test_head
+    import numpy as np
+    doing('making the test photo and opening it in the app')
+    before = saved('.jpg')
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/photo.jpg'], check=True, timeout=120)
+    adb('push', '/tmp/photo.jpg', f'{FILES}/photo.jpg')
+    start(auto=True, photo=True)
+    end = time.time() + 60
+    while ' last photo' not in (line := log('AVATAR')):
+        need(time.time() < end, f'the photo was not opened. {line[-300:]}')
+        time.sleep(1)
+    need('failed' not in line, 'the photo could not be used: ' + line[line.index(' last ') + 6:][:300])
+    time.sleep(1); picture('11a-opened')
+    doing('waiting until the app has saved the photo with the avatar')
+    p = saved_picture(before)
+    keep(p, '11b-the-result')
+    need(shows_test_head(p), 'the avatar is not on the face', 'the avatar is on the face')
+    r, g, b = np.asarray(p.resize((180, 320)))[10, 20].astype(int)
+    need(r > 180 and g < 80 and b < 80, 'the photo was turned the wrong way', 'the photo is the right way up')
+    return f"{p.width} x {p.height}, upright, avatar on the face (without Android's own file window)"
 
 
 # ---------- running and reporting ----------

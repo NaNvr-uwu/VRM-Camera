@@ -53,6 +53,8 @@ class Egl {
     }
     fun use(s: EGLSurface = blank) = check(EGL14.eglMakeCurrent(d, s, s, c)) { "drawing failed (${EGL14.eglGetError()})" }
     fun window(s: Surface): EGLSurface = EGL14.eglCreateWindowSurface(d, config, s, intArrayOf(EGL14.EGL_NONE), 0).also { check(it != null && it != EGL14.EGL_NO_SURFACE) { "the video could not be opened for drawing" } }
+    /** A sheet to draw on that is read back afterwards. */
+    fun sheet(w: Int, h: Int): EGLSurface = EGL14.eglCreatePbufferSurface(d, config, intArrayOf(EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE), 0).also { check(it != null && it != EGL14.EGL_NO_SURFACE) { "there is not enough memory for this picture" } }
     fun close(vararg s: EGLSurface?) {
         EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         s.forEach { if (it != null) EGL14.eglDestroySurface(d, it) }; EGL14.eglDestroySurface(d, blank); EGL14.eglDestroyContext(d, c)

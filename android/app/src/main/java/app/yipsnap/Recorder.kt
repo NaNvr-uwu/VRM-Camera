@@ -226,7 +226,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 }
 
 /**
- * Makes a finished video visible in the gallery. Android still looks at the file for a moment after it was closed;
+ * Makes a finished video or picture visible in the gallery. Android still looks at the file for a moment after it was closed;
  * announcing it during that moment can make the entry disappear. So this waits first and then
  * checks the entry itself, because the file can also be opened while it is still hidden. True once the video is in the list the app reads.
  */
@@ -239,7 +239,7 @@ fun publish(r: android.content.ContentResolver, uri: Uri): Boolean {
     }
     return false
 }
-/** Is this video in the list, and no longer hidden? */
+/** Is it in the list, and no longer hidden? */
 private fun listed(r: android.content.ContentResolver, uri: Uri): Boolean = try {
     r.query(uri, arrayOf(MediaStore.Video.Media._ID), "is_pending = 0", null, null)?.use { it.moveToFirst() } == true
 } catch (_: Exception) { false }
