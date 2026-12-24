@@ -393,14 +393,16 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- avatar pictures ----------
-    private val faces = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
-    private fun faceFile(id: String) = File(File(filesDir, "avatars").apply { mkdirs() }, "$id.png")
+    private val faces = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>() // for the round buttons
+    private val heads = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>() // whole, for the progress screen
+    private fun faceFile(id: String) = File(File(filesDir, "avatars").apply { mkdirs() }, "$id-head.png")
     /** Runs on the file thread: reads the small picture of an avatar or draws it once. */
     private fun preview(id: String, a: Avatar?) {
         if (faces.containsKey(id)) return
         try {
             val f = faceFile(id); val b = (if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.path) else null) ?: Portrait.of(a ?: Avatar(headFile(id).readBytes()))?.also { p -> f.outputStream().use { p.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } ?: return
-            faces[id] = b; runOnUiThread { drawAvatars() }
+            File(f.path.replace("-head.png", ".png")).delete() // up to 0.19 only the cut picture was kept
+            heads[id] = b; faces[id] = Portrait.face(b); runOnUiThread { drawAvatars() }
         } catch (e: Throwable) { android.util.Log.w("AVATAR", "preview", e) }
     }
     private fun show(on: Boolean) { stage.avatarOn = on; prefs.edit().putBoolean("shown", on).apply(); drawAvatars() }
@@ -720,7 +722,7 @@ class MainActivity : ComponentActivity() {
     private var working = false
     private val clips = Executors.newSingleThreadExecutor()
     private fun work(on: Boolean) {
-        working = on; if (on) { open(""); say(""); circle.face = faces[active] }; cancel.isEnabled = true; cancel.visibility = View.VISIBLE; paint()
+        working = on; if (on) { open(""); say(""); circle.face = heads[active] }; cancel.isEnabled = true; cancel.visibility = View.VISIBLE; paint()
     }
     /** What the progress screen says. Without a part from 0 to 1 the ring just turns. */
     private fun step(n: Int, what: String, part: Float = -1f, left: String = "") {
@@ -875,7 +877,7 @@ class MainActivity : ComponentActivity() {
     private fun remove(a: Saved) {
         android.app.AlertDialog.Builder(this).setTitle("Remove ${a.name}?").setMessage("This deletes its head file and settings from the app. The file you loaded it from stays where it is.").setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
-                avatars.remove(a); faces.remove(a.id); files.execute { headFile(a.id).delete(); faceFile(a.id).delete() }
+                avatars.remove(a); faces.remove(a.id); heads.remove(a.id); files.execute { headFile(a.id).delete(); faceFile(a.id).delete() }
                 prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) remove(key(s, a.id)) }.apply()
                 if (a.id != active) { keepList(); drawAvatars(); return@setPositiveButton }
                 val next = avatars.firstOrNull(); if (next != null) switchTo(next.id) else use("", null)

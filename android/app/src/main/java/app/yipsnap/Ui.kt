@@ -178,7 +178,8 @@ class ProgressRing(c: Context) : View(c) {
         p.style = Paint.Style.STROKE; p.strokeWidth = 11 * d; p.strokeCap = Paint.Cap.ROUND; p.color = Color.argb(36, 255, 255, 255); c.drawCircle(m, m, r, p)
         p.color = Style.accent; val from = if (part < 0) (android.os.SystemClock.uptimeMillis() % 1200) * .3f - 90 else -90f
         if (part != 0f) c.drawArc(m - r, m - r, m + r, m + r, from, if (part < 0) 90f else 360 * minOf(part, 1f), false, p)
-        face?.let { val k = 128 * d / maxOf(it.width, it.height); val w = it.width * k / 2; val h = it.height * k / 2; p.color = -1; c.drawBitmap(it, null, RectF(m - w, m - h, m + w, m + h), p) }
+        // sized so that the corners stay inside the ring
+        face?.let { val k = 178 * d / kotlin.math.hypot(it.width.toFloat(), it.height.toFloat()); val w = it.width * k / 2; val h = it.height * k / 2; p.color = -1; c.drawBitmap(it, null, RectF(m - w, m - h, m + w, m + h), p) }
         if (turning && isShown) postInvalidateOnAnimation()
     }
 }
