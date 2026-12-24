@@ -62,6 +62,8 @@ class MainActivity : ComponentActivity() {
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> ready(ok) }
     private val pickClip = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) openClip(uri) }
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) load(uri) }
+    // Which avatar gets the new file is remembered on disk, because Android may close the app while files are being browsed.
+    private val pickNew = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val id = prefs.getString("swap", null); prefs.edit().remove("swap").apply(); if (uri != null && id != null) replace(id, uri) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -90,6 +92,7 @@ class MainActivity : ComponentActivity() {
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
+        if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
@@ -251,10 +254,11 @@ class MainActivity : ComponentActivity() {
         contentDescription = name; progressTintList = android.content.res.ColorStateList.valueOf(Style.accent); progressBackgroundTintList = android.content.res.ColorStateList.valueOf(-1); splitTrack = false
         thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(-1); setStroke(dp(6), Style.accent); setSize(dp(25), dp(25)) }; thumbOffset = dp(12); setPadding(dp(14), 0, dp(14), 0) }
 
+    private var rebuilding = false
     /** Rebuilds the open panel. */
     private fun fill() {
         if (opened.isEmpty() || !::sheet.isInitialized) return
-        sheet.removeAllViews(); sheet.background = Style.box(Style.glass, dp(24).toFloat(), Color.argb(45, 255, 255, 255), dp(1)).let { (it as android.graphics.drawable.RippleDrawable).getDrawable(0) }
+        rebuilding = true; sheet.removeAllViews(); rebuilding = false; sheet.background = Style.box(Style.glass, dp(24).toFloat(), Color.argb(45, 255, 255, 255), dp(1)).let { (it as android.graphics.drawable.RippleDrawable).getDrawable(0) }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val scroll = ScrollView(this).apply { addView(body); isVerticalScrollBarEnabled = false }; sheet.scroll = scroll
         fun close() = head.addView(iconButton(Icon.CLOSE, "Close") { open("") }, dp(40), dp(44))
@@ -263,12 +267,13 @@ class MainActivity : ComponentActivity() {
             val kinds = panels.getValue(opened); val tab = tabs.getOrPut(opened) { kinds.keys.first() }; val keys = kinds.getValue(tab)
             val names = LinearLayout(this)
             for (t in kinds.keys) names.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(10), 0, dp(10), 0); isFocusable = true; isSelected = t == tab; if (t == tab) setTextColor(Style.dark) else shadowed(); asButton()
-                background = Style.box(if (t == tab) -1 else Color.TRANSPARENT, dp(21).toFloat()); setOnClickListener { tabs[opened] = t; fill() } }, LinearLayout.LayoutParams(-2, dp(42)))
+                background = Style.box(if (t == tab) -1 else Color.TRANSPARENT, dp(21).toFloat()); setOnClickListener { currentFocus?.clearFocus(); tabs[opened] = t; fill() } }, LinearLayout.LayoutParams(-2, dp(42)))
             head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names) }, LinearLayout.LayoutParams(0, -2, 1f))
             if (opened != "set") head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; prefs.edit().remove(key(s)).apply() }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
             if (opened == "set") options(tab, body)
             for (k in keys) body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
+            avatars.find { it.id == active }?.let { a -> if (opened != "set") body.addView(label("Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
     }
@@ -291,7 +296,7 @@ class MainActivity : ComponentActivity() {
             override fun onStopTrackingTouch(x: SeekBar) { fade(false); keepIt() } })
         fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keepIt() }; put() }
         n.setOnEditorActionListener { _, _, _ -> typed(); n.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(n.windowToken, 0); true }
-        n.setOnFocusChangeListener { _, on -> if (!on) typed() }
+        n.setOnFocusChangeListener { _, on -> if (!on && !rebuilding) typed() }
         put(); row.addView(label(s.name, 15f).shadowed().apply { maxLines = 2 }, LinearLayout.LayoutParams(dp(108), -2)); row.addView(b, LinearLayout.LayoutParams(0, -1, 1f)); row.addView(n, LinearLayout.LayoutParams(dp(56), dp(36))); return row
     }
 
@@ -342,13 +347,13 @@ class MainActivity : ComponentActivity() {
     }
     private fun avatarGrid(body: LinearLayout) {
         class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
-        val list = avatars.map { a -> Item(a.name, faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(arrayOf("Rename", "Remove")) { _, i -> if (i == 0) rename(a) else remove(a) }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
+        val list = avatars.map { a -> Item(a.name, faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
             Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) } + Item("Add", null, Icon.PLUS, false, null) { pick.launch(arrayOf("*/*")) }
         for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) { val it = four.getOrNull(i)
             addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
                 addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
                 addView(label(it.name, 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) }, LinearLayout.LayoutParams(0, -2, 1f)) } })
-        body.addView(label("Hold an avatar to rename or remove it.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(4)) })
+        body.addView(label("Hold an avatar to replace its file, copy settings, rename or remove it.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(4)) })
         files.execute { avatars.toList().forEach { preview(it.id, null) } }
     }
 
@@ -561,17 +566,29 @@ class MainActivity : ComponentActivity() {
             avatars += Saved(id, name); show(true); use(id, a); say("$name added.", 1500)
         }
     }
+    /** The bytes and a name for a chosen file. Runs on the file thread. */
+    private fun read(uri: Uri): Pair<ByteArray, String> {
+        val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
+        require(size < 60_000_000) { "that file is ${size / 1_000_000} MB. Use the small head file, not the full avatar" }
+        val shown = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Avatar"
+        val name = shown.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
+        return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to name
+    }
     private fun load(uri: Uri) {
         say("Loading the avatar…", 60_000)
-        files.execute {
-            try {
-                val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
-                require(size < 60_000_000) { "that file is ${size / 1_000_000} MB. Use the small head file, not the full avatar" }
-                val shown = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Avatar"
-                val name = shown.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
-                add(contentResolver.openInputStream(uri)!!.use { it.readBytes() }, name)
-            } catch (e: Throwable) { runOnUiThread { say("Could not load it: ${e.message}", 5000) } }
-        }
+        files.execute { try { val (b, name) = read(uri); add(b, name) } catch (e: Throwable) { runOnUiThread { say("Could not load it: ${e.message}", 5000) } } }
+    }
+    /** A newer version of the same avatar: only the file and the picture change, name and sliders stay. */
+    private fun replace(id: String, uri: Uri) {
+        say("Loading the new file…", 60_000)
+        files.execute { try { swapFile(id, read(uri).first) } catch (e: Throwable) { runOnUiThread { say("Nothing was changed. The new file could not be read: ${e.message}", 5000) } } }
+    }
+    private fun swapFile(id: String, b: ByteArray) {
+        if (avatars.toList().none { it.id == id }) return
+        val a = Avatar(b); val fresh = File(headFile(id).path + ".new") // the old file goes only after the new one is complete
+        fresh.writeBytes(b); check(fresh.renameTo(headFile(id))) { "no space to save it" }
+        faceFile(id).delete(); faces.remove(id); preview(id, a)
+        runOnUiThread { val s = avatars.find { it.id == id } ?: return@runOnUiThread; if (id == active) use(id, a) else drawAvatars(); say("${s.name} has its new file. The settings stayed.", 2500) }
     }
     private fun loadSaved() {
         if (active.isNotEmpty()) { switchTo(active); return }
@@ -585,6 +602,22 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: Throwable) { runOnUiThread { say("The saved head could not be read: ${e.message}", 5000) } }
         }
+    }
+    /** What holding an avatar offers. */
+    private fun menu(a: Saved) = listOfNotNull(
+        "Replace file" to { prefs.edit().putString("swap", a.id).apply(); pickNew.launch(arrayOf("*/*")) },
+        if (avatars.size > 1) "Copy settings from…" to { chooseSource(a) } else null,
+        "Rename" to { rename(a) }, "Remove" to { remove(a) })
+    private fun chooseSource(to: Saved) {
+        val others = avatars.filter { it.id != to.id }
+        android.app.AlertDialog.Builder(this).setTitle("Copy to ${to.name} from").setItems(others.map { it.name }.toTypedArray()) { _, i ->
+            android.app.AlertDialog.Builder(this).setTitle("Replace the settings of ${to.name}?").setMessage("Its Fit, Face and Light sliders will be set like those of ${others[i].name}. The current values are lost.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Copy") { _, _ -> copySettings(others[i], to) }.show() }.show()
+    }
+    private fun copySettings(from: Saved, to: Saved) {
+        prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key != "flow") { if (prefs.contains(key(s, from.id))) putFloat(key(s, to.id), prefs.getFloat(key(s, from.id), s.normal)) else remove(key(s, to.id)) } }.apply()
+        if (to.id == active) readSliders()
+        say("${to.name} now has the settings of ${from.name}.", 2500)
     }
     private fun rename(a: Saved) {
         val box = android.widget.EditText(this).apply { setText(a.name); setSingleLine(); selectAll(); contentDescription = "New name" }

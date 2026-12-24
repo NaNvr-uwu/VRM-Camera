@@ -26,14 +26,23 @@ adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; un
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 16; shot I; sleep 8; shot J; sleep 8; shot K; sleep 8; shot L; sleep 9; shot M; sleep 9; shot N
 echo "LIST $(adb logcat -d -s VIDEOS | tail -1), files: $(adb shell ls /sdcard/DCIM/AvatarCamera | wc -l)"
 # real touches: drag a slider, type a number, pull the panel down
-adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 12
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez twin true; sleep 14
 at() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /sdcard/u.xml | python3 -c "
 import sys,re
 for n in re.findall(r'<node [^>]*>',sys.stdin.read()):
-    if 'content-desc=\"$1\"' in n: a=list(map(int,re.findall(r'\d+',re.search(r'bounds=\"([^\"]*)',n)[1]))); print((a[0]+a[2])//2,(a[1]+a[3])//2); break"; }
+    if 'content-desc=\"$1\"' in n or ' text=\"$1\"' in n: a=list(map(int,re.findall(r'\d+',re.search(r'bounds=\"([^\"]*)',n)[1]))); print((a[0]+a[2])//2,(a[1]+a[3])//2); break"; }
 P=$(at Fit); echo "TOUCH fit $P"; adb shell input tap $P; sleep 3; S=$(at Size); N=$(at "Size, exact number"); C=$(at Close); echo "TOUCH size $S number $N close $C"
 set -- $S; adb shell input swipe $1 $2 $(($1+150)) $2 6000 & sleep 3; shot O; wait; sleep 1; echo "TOUCH after drag $(adb shell cat /sdcard/u.xml | wc -c)"
 adb shell input tap $N; sleep 2; adb shell input text 111; sleep 1; shot P; adb shell input keyevent 66; sleep 2; shot Q
 set -- $C; adb shell input swipe 400 $2 420 $(($2+500)) 300; sleep 2; shot R; [ -z "$(at Close)" ] && echo "TOUCH panel closed" || echo "TOUCH PANEL STILL OPEN"
+# each avatar keeps its own sliders; copying and replacing the file
+size() { adb shell input tap $(at Fit); sleep 3; at Fit >/dev/null; adb shell cat /sdcard/u.xml | grep -o 'text="[^"]*"[^>]*content-desc="Size, exact number"' | cut -d'"' -f2; adb shell input tap $(at Fit); sleep 2; }
+avatars() { adb shell input tap $(at "Avatar: $1. Change"); sleep 3; }
+echo "OWN second $(size)"
+avatars Second; adb shell input tap $(at "Avatar 1"); sleep 6; shot S; adb shell input tap $(at Close); sleep 2; echo "OWN first $(size)"
+avatars "Avatar 1"; P=$(at "Avatar 1, in use"); adb shell input swipe $P $P 1200; sleep 2; shot T; adb shell input tap $(at "Copy settings from…"); sleep 2; adb shell input tap $(at Second | tail -1); sleep 2; shot U
+B=$(at Copy); [ -z "$B" ] && B=$(at COPY); adb shell input tap $B; sleep 3; adb shell input tap $(at Close); sleep 2; echo "OWN first after copying $(size)"
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez swap true; sleep 14; echo "OWN first after a new file $(size)"; adb shell input tap $(at Fit); sleep 3; shot V
+echo "OWN $(adb shell run-as $A ls -la files/avatars 2>&1 | tr '\n' ' ')"
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }
