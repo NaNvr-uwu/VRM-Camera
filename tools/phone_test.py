@@ -192,7 +192,8 @@ def test3():
     time.sleep(6); picture('3a-opening')
     began = time.time(); told = 0
     while 'making' not in (line := log('AVATAR')):
-        need('clip failed' not in line, f'the video could not be made: {line[line.index('clip failed'):][:300]}')
+        if 'clip failed' in line:
+            raise Wrong('the video could not be made: ' + line[line.index('clip failed'):][:300])
         need(time.time() < began + 480, 'the video was not finished after 8 minutes')
         if time.time() - began > told + 30:
             told += 30; say(f'Still working, {told} s so far (usually about 3 minutes)')
@@ -222,8 +223,9 @@ def test4():
         picture(f'4{"abcd"[n]}-{button.lower()}')
         tap('Close')
     tap('Avatar: *'); find('Avatars'); picture('4e-avatars'); tap('Close')
-    tap('Your videos'); find('Video 1, *'); picture('4f-videos')
-    tap('Video 1, *'); find('Share'); time.sleep(3); picture('4g-playing')
+    tap('Your videos'); time.sleep(3); picture('4f-videos')
+    shell('input tap 180 580')  # the first video; the names of the small pictures cannot be read from outside
+    find('Share'); time.sleep(3); picture('4g-playing')
     return 'Fit, Face, Light, Settings, Avatars and Your videos'
 
 
@@ -233,13 +235,15 @@ def test5():
     tap('Your videos')
     find('Your videos')
     time.sleep(2)
-    listed = [n for n in screen() if re.match(r'Video \d+, ', n['content-desc'])]
-    files = videos()
     picture('5-list')
-    say(f'On the phone: {len(files)}, in the app: {len(listed)}')
+    line = log('VIDEOS')  # the app writes down how many videos it lists
+    listed = re.search(r'(\d+) in the list', line)
+    need(listed, 'the app did not say how many videos it lists')
+    listed, files = int(listed[1]), videos()
+    say(f'On the phone: {len(files)}, in the app: {listed}')
     need(files, 'there is no video on the phone, because no earlier test saved one')
-    need(len(files) == len(listed), f'{len(files)} videos are on the phone, but the app lists {len(listed)}')
-    return f'{len(listed)} of {len(files)} videos listed'
+    need(len(files) == listed, f'{len(files)} videos are on the phone, but the app lists {listed}')
+    return f'{listed} of {len(files)} videos listed'
 
 
 def test6():
@@ -339,9 +343,9 @@ def test9():
     while look('YipSnap', nodes=(nodes := screen())) is None:
         need(time.time() < nodes_until, 'the phone does not show the name YipSnap')
     p = picture('9-name-and-icon')
-    icon = next((n for n in nodes if n['resource-id'].endswith('entity_header_icon')), None)
-    need(icon, 'the phone shows no icon')
-    r, g, b = np.moveaxis(np.asarray(p.crop(icon['box'])).astype(int), 2, 0)
+    x1, y1, x2, y2 = look('YipSnap', nodes=nodes)['box']
+    middle = (x1 + x2) // 2  # the icon is right above the name
+    r, g, b = np.moveaxis(np.asarray(p.crop((middle - 80, y1 - 180, middle + 80, y1 - 10))).astype(int), 2, 0)
     gold = ((r > 200) & (g > 130) & (b < 120)).mean() * 100
     say(f'Icon: {gold:.0f} % of it is gold')
     need(gold > 4, 'the icon is not the golden star')
@@ -377,6 +381,7 @@ def run(n):
     if wrong:
         try:
             picture(f'{n}-when-it-failed')
+            say('Readable on the screen:', ' | '.join(t for x in screen() if (t := x['content-desc'] or x['text']))[:1500])
         except Exception:
             pass
         say('::group::What the app wrote last')
