@@ -1,11 +1,17 @@
 name: Build YipSnap
-# An empty name means GitHub shows the title of the commit.
-run-name: ${{ github.ref != 'refs/heads/main' && 'Trial run, nothing is published' || '' }}
+# The name in the list of runs. A push to main shows the title of its commit, for example "0.18: camera tools";
+# for that the name has to be empty here. Runs started by hand show what was typed in.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format(github.ref == 'refs/heads/main' && 'Release - {0}' || 'Trial run - {0} (nothing published)', inputs.what) || '' }}
 on:
   push:
     branches: [main]
     paths: ['android/**', 'tools/**', '.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      what:
+        description: 'Feature and version, for example: File mode 0.20'
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
