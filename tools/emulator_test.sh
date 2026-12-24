@@ -44,5 +44,7 @@ avatars "Avatar 1"; P=$(at "Avatar 1, in use"); adb shell input swipe $P $P 1200
 B=$(at Copy); [ -z "$B" ] && B=$(at COPY); adb shell input tap $B; sleep 3; adb shell input tap $(at Close); sleep 2; echo "OWN first after copying $(size)"
 adb shell am force-stop $A; adb shell am start -W -n $A/app.vrmcamera.MainActivity --ez demo true --ez swap true; sleep 14; echo "OWN first after a new file $(size)"; adb shell input tap $(at Fit); sleep 3; shot V
 echo "OWN $(adb shell run-as $A ls -la files/avatars 2>&1 | tr '\n' ' ')"
+# the name and icon as the phone shows them
+adb shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:$A || true; sleep 5; shot W
 adb logcat -d | grep -E "AndroidRuntime|FATAL|(vrmcamera|yipsnap).*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }
