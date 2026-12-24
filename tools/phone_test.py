@@ -798,7 +798,7 @@ def test16():
     def opened(avatar):
         """Opens the photo and waits for its preview, with this avatar in use."""
         doing('opening the photo')
-        start(demo=True, photo=True)
+        start(photo=True)  # without the test helper that saves by itself
         nodes = wait_for('Save picture', 'Back to camera', f'Avatar: {avatar}. Change', 'Fit', seconds=60)
         need(not look('Record', nodes), 'the camera buttons show in the preview')
         return nodes
