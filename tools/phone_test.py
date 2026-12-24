@@ -22,6 +22,7 @@ NAMES = {
     9: 'Name, icon and version are right',
     10: 'Take a picture and find it in the gallery',
     11: 'Put the avatar on a photo from the phone',
+    12: 'Select several items in the gallery, share and delete them',
 }
 say = functools.partial(print, flush=True)
 
@@ -525,6 +526,75 @@ def test11():
     r, g, b = np.asarray(p.resize((180, 320)))[10, 20].astype(int)
     need(r > 180 and g < 80 and b < 80, 'the photo was turned the wrong way', 'the photo is the right way up')
     return f"{p.width} x {p.height}, upright, avatar on the face (without Android's own file window)"
+
+
+def test12():
+    """Makes three videos and a picture, opens the gallery and tries the filter. Then selects two videos with Multi-select, shares them, and deletes them. Checks that only these two are gone. It does not send anything to another app."""
+    doing('making three videos and a picture')
+    start(demo=True, wait=0, rounds=3)
+    end = time.time() + 120
+    while 'done, 3 saved' not in log('ROUNDS'):
+        need(time.time() < end, f'the three recordings were not finished after 2 minutes. {log("AVATAR")[-300:]}')
+        time.sleep(3)
+    pictures_before = saved('.jpg')
+    tap('Picture', ready())
+    tap('Take a picture', wait_for('Take a picture'))
+    saved_picture(pictures_before)
+    clips, photos = videos(), saved('.jpg')
+
+    doing('trying the filter')
+    tap('Your gallery', wait_for('Your gallery', 'Take a picture'))
+    nodes = wait_for('Multi-select', 'All', 'Videos', 'Pictures')
+    need(not look('Share', nodes), 'Share shows although Multi-select is off')
+    picture('12a-all')
+    tap('Pictures', nodes); picture('12b-pictures')
+    tap('Videos', nodes); picture('12c-videos')
+
+    doing('selecting two videos')
+    a, b, c, d = look('Videos', nodes)['box']
+    row = d + 200  # inside the first row, just below the filter
+    tap('Multi-select', nodes)
+    nodes = wait_for('Tap to select', 'Select all', 'Delete', 'Share')
+    need(look('Delete', nodes)['enabled'] == 'false', 'Delete can be tapped although nothing is selected')
+    for x in (198, 540):
+        shell(f'input tap {x} {row}'); time.sleep(1)
+    nodes = wait_for('2 selected'); picture('12d-two-selected')
+    tap('Select all', nodes)
+    nodes = wait_for(f'{len(clips)} selected', 'Unselect all'); picture('12e-all-selected')
+    say(f'  ✓ Select all takes the {len(clips)} videos and no picture')
+    tap('Unselect all', nodes); wait_for('Tap to select')
+    for x in (198, 540):
+        shell(f'input tap {x} {row}'); time.sleep(1)
+    nodes = wait_for('2 selected')
+
+    doing('sharing the two videos')
+    tap('Share', nodes, pause=4)
+    there = shell('dumpsys activity activities')
+    need('CHOOSER' in there or 'hooserActivity' in there, "Android's window for sharing did not open", "Android's window for sharing opens")
+    picture('12f-sharing')
+    shell('input keyevent 4'); time.sleep(2)
+
+    doing('deleting the two videos')
+    nodes = wait_for('2 selected')
+    tap('Delete', nodes)
+    nodes = wait_for('Delete 2 items?', '2 videos are removed*'); picture('12g-question')
+    button = next((t for t in ('Delete 2', 'DELETE 2') if look(t, nodes)), None)
+    need(button, 'the question has no button "Delete 2"')
+    tap(button, nodes, pause=4)
+    picture('12h-after')
+    need(len(videos()) == len(clips) - 2, f'{len(clips) - len(videos())} videos were deleted instead of 2', 'two videos are gone')
+    newest = sorted(clips, key=lambda f: f[-19:])[-2:]  # by the date and time in the name
+    need(sorted(clips) == sorted(videos() + newest), 'the wrong videos were deleted', 'they are the two newest, which were selected')
+    need(saved('.jpg') == photos, 'a picture was deleted too', 'the pictures are still there')
+    listed = re.search(r'(\d+) in the list', log('VIDEOS'))
+    need(listed and int(listed[1]) == len(clips) - 2, 'the gallery still lists the deleted videos', 'the gallery no longer lists them')
+    need(not look('Share', wait_for('Multi-select')), 'Multi-select is still on after deleting', 'Multi-select is off again')
+
+    doing('holding an item, and going back')
+    shell(f'input swipe 198 {row} 198 {row} 1200'); time.sleep(1)
+    wait_for('1 selected'); shell('input keyevent 4'); time.sleep(1)
+    need(not look('1 selected', wait_for('Multi-select')), 'the back key did not turn Multi-select off', 'holding turns it on, the back key turns it off')
+    return 'filter, Select all, sharing window, two of the videos deleted'
 
 
 # ---------- running and reporting ----------

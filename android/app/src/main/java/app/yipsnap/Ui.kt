@@ -68,6 +68,8 @@ class Icon(d: String, private val size: Int, private val solid: Boolean = false,
         const val RESET = "M6 8.5A10 10 0 1 1 4 14M5.5 3.5V9H11"
         const val SWAP = "M5 10H22M17 5L22 10L17 15M23 19H6M11 14L6 19L11 24"
         const val PLAY = "M10 6.5V21.5L22 14z"
+        const val CHECK = "M7 14.5L12 19.5L21.5 9"
+        const val BACK = "M23 14H5.5M13 6L5 14L13 22"
         const val PLUS = "M14 5V23M5 14H23"
     }
 }
