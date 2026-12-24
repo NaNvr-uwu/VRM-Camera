@@ -606,14 +606,26 @@ def test13():
         return float((a.max(2) - a.min(2)).mean())
     middle = (150, 250, 930, 1000)  # the picture, without the buttons
     number = lambda name, nodes: float(look(f'{name}, exact number', nodes)['text'])
+    def ring(p):
+        """How much of the white focus ring around (400, 700) is there, from 0 to 1."""
+        a = np.asarray(p, int); t = np.linspace(0, 2 * np.pi, 120, endpoint=False)
+        return max(float((a[(700 + r * np.sin(t)).astype(int), (400 + r * np.cos(t)).astype(int)].min(1) > 225).mean()) for r in range(106, 115))
     before = saved('.jpg')
     start(demo=True, wait=0)
     home = ready()
-    live = colour(picture('13a-before').crop(middle))
+    p = picture('13a-before'); live = colour(p.crop(middle)); none = ring(p)
     doing('tapping the picture to focus')
-    shell('input tap 400 700'); time.sleep(1); picture('13b-focus')
+    began = time.time(); shell('input tap 400 700')
+    seen = []
+    while time.time() < began + 4.5:
+        p = picture('13b-focus'); seen.append((round(time.time() - began, 1), round(ring(p), 2)))
+        if seen[-1][1] > .7:
+            break
+    say(f'Focus ring: {none:.2f} before the tap, then (seconds, how much of it) {seen}. {(re.search(r"exposure .*? aimed .*? video", log("AVATAR")) or [""])[0][:-6]}')
+    need(none < .3 and seen[-1][1] > .7, 'the focus ring does not appear after a tap', 'the focus ring appears')
     doing('holding the picture to lock focus and exposure')
-    time.sleep(6)
+    time.sleep(8)
+    need(ring(picture('13b-later')) < .3, 'the focus ring does not fade', 'the focus ring fades by itself')
     shell('input swipe 400 700 400 700 1200'); time.sleep(2)
     wait_for('Focus and exposure locked')
     say('  ✓ holding the picture locks')
