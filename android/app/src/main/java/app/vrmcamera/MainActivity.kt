@@ -376,7 +376,7 @@ class MainActivity : ComponentActivity() {
             adapter = object : android.widget.BaseAdapter() {
                 override fun getCount() = list.size; override fun getItem(i: Int) = list[i]; override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, g: android.view.ViewGroup): View {
-                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); clipToOutline = true; outlineProvider = Style.round(dp(13).toFloat())
+                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); clipToOutline = true; addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { v.invalidateOutline() } }; outlineProvider = Style.round(dp(13).toFloat())
                         addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
                     v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (g.width - dp(44)) / 3 * 16 / 9); val f = list[i]; val p = v.getChildAt(0) as android.widget.ImageView
                     v.contentDescription = "Video ${i + 1}, ${time((f.ms + 500) / 1000)}"; (v.getChildAt(1) as TextView).text = time((f.ms + 500) / 1000)
