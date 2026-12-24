@@ -120,7 +120,7 @@ jobs:
         run: python3 tools/phone_test.py 4
       - name: "Test 5 of 9: Every saved video is in the app's list"
         if: ${{ !cancelled() && steps.phone.outcome == 'success' }}
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: python3 tools/phone_test.py 5
       - name: "Test 6 of 9: Drag a slider, type a number, close the panel"
         if: ${{ !cancelled() && steps.phone.outcome == 'success' }}

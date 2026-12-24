@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
         tick()
         if (intent.getBooleanExtra("tour", false)) for ((i, k) in listOf("fit", "face", "set", "av", "", "play").withIndex()) main.postDelayed({ if (k == "play") { films.firstOrNull()?.let(::play); return@postDelayed }; open(k); if (k == "face") { tabs[k] = "Mouth"; fill() }; if (k.isEmpty()) videosPage() }, 14_000L + i * 9_000) // for the automatic test
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
+        rounds = intent.getIntExtra("rounds", 0); if (rounds > 0) main.postDelayed(::nextRound, 8000)
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)
@@ -164,7 +165,7 @@ class MainActivity : ComponentActivity() {
         dock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         // videos, record, avatar
         recordButton = RecordButton(this).apply { setOnClickListener { if (count > 0) stopCount() else if (stage.recorder != null) stop() else if (!starting && current == null) wantRecording() } }
-        videosButton = VideosButton(this).apply { contentDescription = "Your videos"; setOnClickListener { videosPage() } }
+        videosButton = VideosButton(this).apply { contentDescription = "Your videos"; setOnClickListener { videosPage(); refreshPage() } }
         avatarButton = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) pick.launch(arrayOf("*/*")) else open(if (opened == "av") "" else "av") } }
         avatarName = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         val flip = iconButton(Icon.FLIP, "Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
@@ -358,7 +359,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- your videos ----------
-    private class Film(val uri: Uri, val ms: Long)
+    private data class Film(val uri: Uri, val ms: Long)
     private var films = emptyList<Film>()
     private val thumbs = Executors.newSingleThreadExecutor()
     private var player: android.media.MediaPlayer? = null
@@ -366,11 +367,14 @@ class MainActivity : ComponentActivity() {
     private fun thumb(f: Film, size: Int): android.graphics.Bitmap? = try { contentResolver.loadThumbnail(f.uri, android.util.Size(size, size * 2), null) } catch (_: Exception) { null }
     /** Looks up the videos this app has made and shows the newest one on the button. */
     private fun showVideos(then: () -> Unit = {}) { if (!thumbs.isShutdown) thumbs.execute {
-        val found = ArrayList<Film>(); val m = android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        try { contentResolver.query(m, arrayOf("_id", "duration"), "relative_path LIKE ? AND is_pending = 0", arrayOf("DCIM/YipSnap%"), "date_added DESC, _id DESC")?.use { c -> while (c.moveToNext()) found += Film(android.content.ContentUris.withAppendedId(m, c.getLong(0)), c.getLong(1)) } } catch (_: Exception) {}
+        var found = ArrayList<Film>(); val m = android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        try { contentResolver.query(m, arrayOf("_id", "duration"), "relative_path LIKE ? AND is_pending = 0", arrayOf("DCIM/YipSnap%"), "date_added DESC, _id DESC")?.use { c -> while (c.moveToNext()) found += Film(android.content.ContentUris.withAppendedId(m, c.getLong(0)), c.getLong(1)) } ?: throw IllegalStateException("no answer") }
+        catch (e: Exception) { android.util.Log.w("VIDEOS", "could not be read, $e"); found = ArrayList(films) } // better the list from before than none
         val first = found.firstOrNull()?.let { thumb(it, dp(80)) }
         if (auto) android.util.Log.i("VIDEOS", "${found.size} in the list")
         runOnUiThread { films = found; videosButton.show(first, found.firstOrNull()?.let { time((it.ms + 500) / 1000) } ?: ""); then() } } }
+    /** Looks again while the list is open, in case a video came or went without the app noticing. */
+    private fun refreshPage() { val old = films; showVideos { if (page.visibility == View.VISIBLE && player == null && films != old) videosPage() } }
     private fun closePage() { player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
     private fun header(title: String, first: View?) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(6), dp(8)); if (first != null) addView(first, LinearLayout.LayoutParams(-2, dp(44)))
         addView(label(title, 24f, 700), LinearLayout.LayoutParams(0, -2, 1f)); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
@@ -457,6 +461,9 @@ class MainActivity : ComponentActivity() {
         if (coaching || clip != null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ready(true) else askMic.launch(Manifest.permission.RECORD_AUDIO)
     }
+    private var rounds = 0 // for the automatic test: many short recordings in a row
+    private var kept = 0
+    private fun nextRound() { if (rounds-- > 0) begin(true) else android.util.Log.i("ROUNDS", "done, $kept saved") }
     private fun begin(sound: Boolean) {
         val s = stage.stats()
         if (s.w == 0 || stage.recorder != null) { paint(); say("The camera is not ready yet.", 1500); return }
@@ -464,8 +471,8 @@ class MainActivity : ComponentActivity() {
         files.execute {
             try {
                 e?.close() // the recording uses the microphone itself and passes on what it hears
-                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 2), camera.front, stage.voice) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) } }
-                runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); paint(); if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
+                val r = Recorder(applicationContext, s.w, s.h, sound, prefs.getBoolean("soft", false), prefs.getInt("sound", 2), camera.front, stage.voice) { me, uri, problem -> runOnUiThread { if (current === me) ended(me, uri, problem) else if (uri != null) showVideos() } }
+                runOnUiThread { starting = false; current = r; before = intArrayOf(camera.came, camera.skipped, stage.dropped); stage.record(r); paint(); if (rounds >= 0 && intent.hasExtra("rounds")) main.postDelayed(::stop, 3000); if (!sound) say("Recording without sound, because the microphone is not allowed.", 3000) }
             } catch (e: Throwable) { runOnUiThread { starting = false; listen(); lastNote = "could not start, $e"; paint(); say("Could not start recording: ${e.message}", 5000) } }
         }
     }
@@ -483,6 +490,7 @@ class MainActivity : ComponentActivity() {
         lastNote = if (uri == null) "failed, $problem" else describe(uri) + (problem?.let { ", $it" } ?: "")
         lastNote += " [" + r.note() + ", camera gave ${camera.came - before[0]}, tracker missed ${camera.skipped - before[1]}, screen missed ${stage.dropped - before[2]}]"
         if (uri != null) showVideos()
+        if (intent.hasExtra("rounds")) { if (uri != null) kept++; main.postDelayed(::nextRound, 500) }
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Settings, More, Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
     }
 
