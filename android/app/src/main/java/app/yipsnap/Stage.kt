@@ -34,7 +34,8 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     private val painter = Painter()
     private var viewW = 1; private var viewH = 1
     @Volatile private var still: Frame? = null
-    @Volatile private var stillNew = false
+    private var loaded: Frame? = null // the still that the painter holds; only used on the drawing thread
+    @Volatile private var drawn: (() -> Unit)? = null
     private var beat = 0
     /** Blur the picture whenever there is no face to put the avatar on. */
     @Volatile var hideLost = true
@@ -94,10 +95,10 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     }
 
     fun setAvatar(a: Avatar?) = queueEvent { avatar = a; Face.meet(a); painter.setAvatar(a); requestRender() }
-    /** Shows one picture of a clip instead of the camera; null goes back to the camera. */
-    fun showStill(f: Frame?) { forgetFrames(); stillNew = true; still = f; if (f == null) queueEvent { last = null }; requestRender() }
+    /** Shows one picture of a clip instead of the camera; null goes back to the camera. `then` runs once it has been drawn. */
+    fun showStill(f: Frame?, then: (() -> Unit)? = null) { forgetFrames(); still = f; drawn = then; if (f == null) queueEvent { last = null }; requestRender() }
 
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { painter.start(); painter.setAvatar(avatar); stillNew = true }
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) { painter.start(); painter.setAvatar(avatar); loaded = null }
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { viewW = w; viewH = h }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -105,7 +106,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
         val s = still; val f = s ?: due(true)
         painter.graded = s == null
         if (f != null) {
-            if (s == null || stillNew) { stillNew = false; painter.picture(f.picture) }
+            if (s == null || loaded !== s) { loaded = s; painter.picture(f.picture) }
             painter.size(f.w, f.h)
             val dt = if (s != null) .033f else ((f.taken - lastTime) / 1e9f).coerceIn(.008f, .1f); lastTime = f.taken
             if (last?.mirror != f.mirror || (last !== f && s != null)) painter.look.forget()
@@ -141,6 +142,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             painter.blend(if (p.hide) null else p.head, p.turn, p.mirror, (viewW - w) / 2, viewH - h - top + lift.toInt(), w, h, easeOff, p.hide)
         }
         if (f != null) drawing += ((System.nanoTime() - t0) / 1e6f - drawing) * .1f
+        if (s != null && s === still) drawn?.let { drawn = null; post(it) }
     }
 
     private class Placed(val x: Float, val y: Float, val w: Int, val h: Int, val turn: Int, val mirror: Boolean)

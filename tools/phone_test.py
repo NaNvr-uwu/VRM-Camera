@@ -197,6 +197,22 @@ def fetch(name, to):
     return to
 
 
+def waits(p, what):
+    """Looks whether the progress screen covers everything: its plain background instead of the camera picture. Only by the picture, because the screen cannot be read while it changes."""
+    w, h = p.size
+    for x, y in ((.06, .15), (.94, .15), (.06, .6), (.94, .6)):
+        c = p.getpixel((int(w * x), int(h * y)))
+        need(all(abs(a - b) < 14 for a, b in zip(c, (43, 29, 36))), f'the progress screen does not cover the picture while {what}: colour {c} at {x}, {y}')
+    say(f'  ✓ the progress screen shows while {what}')
+
+
+def closed():
+    """After saving, the preview has to be gone and the camera back."""
+    nodes = wait_for('Your gallery', 'Fit', seconds=40)
+    need(not look('Back to camera', nodes) and not look('Save*', nodes, 'Button'), 'the preview is still open after saving', 'the preview closed by itself')
+    return nodes
+
+
 # ---------- the tests ----------
 def test1():
     """Checks that the app installs and starts, shows the test avatar over the camera picture, and that the live microphone hears something."""
@@ -239,30 +255,41 @@ def test2():
 
 
 def test3():
-    """Puts the avatar on a ready-made sideways video of a face that is covered for a while. Checks that the result is saved, upright, has picture and sound, and is blurred while the face is covered."""
+    """Puts the avatar on a ready-made sideways video of a face that is covered for a while. Checks that a progress screen shows, that the preview closes by itself, and that the result is saved, upright, has picture and sound, and is blurred while the face is covered."""
     from check_video import check, detail
     doing('making the test clip and opening it in the app')
     before = videos()
     subprocess.run([sys.executable, 'tools/make_test_clip.py', '/tmp/clip.mp4'], check=True, timeout=240)
     adb('push', '/tmp/clip.mp4', f'{FILES}/clip.mp4')
     start(auto=True, hd=False, clip=True)
-    time.sleep(6); picture('3a-opening')
+    end = time.time() + 40
+    while True:  # the app opens the clip about 5 seconds after its start
+        time.sleep(2); p = picture('3a-opening')
+        try:
+            waits(p, 'the clip is opened'); break
+        except Wrong:
+            if time.time() > end or 'face in' in log('AVATAR'): raise
     doing('waiting until the app has put the avatar on the clip')
-    began = time.time(); told = 0
+    began = time.time(); told = 0; seen = False
     while 'making' not in (line := log('AVATAR')):
         if 'clip failed' in line:
             raise Wrong('the video could not be made: ' + line[line.index('clip failed'):][:300])
         need(time.time() < began + 480, 'the video was not finished after 8 minutes')
         if time.time() - began > told + 30:
             told += 30; say(f'Still working, {told} s so far (usually about 2 minutes)')
-        time.sleep(5)
+        if not seen and 'face in' in line:  # the preview stays for 6 seconds, then the test helper saves
+            seen = True; picture('3b-preview'); time.sleep(9); p = picture('3c-making')
+            if 'making' not in log('AVATAR'): waits(p, 'the video is made')
+            continue
+        time.sleep(2)
     doing('looking inside the finished video')
-    time.sleep(3); picture('3b-finished')
+    time.sleep(3); picture('3d-finished')
     say(line[line.index(' last ') + 1:])
     new = [v for v in videos() if v not in before]
     need(new, 'the finished video was not saved', 'the finished video was saved')
+    closed()
     frames = check(fetch(new[-1], '/tmp/clip-done.mp4'), 3.5)
-    keep(frames[20], '3c-face-visible'); keep(frames[60], '3d-face-covered')
+    keep(frames[20], '3e-face-visible'); keep(frames[60], '3f-face-covered')
     found = re.search(r'face in (\d+) of (\d+)', line)
     need(found and int(found[1]) >= 60, f'the face was found too rarely: {found and found[0]}', 'the face was found')
     need(frames[0].width < frames[0].height, 'the sideways video was not turned upright', 'the sideways video is upright')
@@ -505,11 +532,14 @@ def test10():
     need(shows_test_head(picture('10e-opened')), 'the gallery does not show the picture', 'the gallery shows the picture')
     tap('Close', nodes)
     doing('switching to File and back to Video')
-    nodes = wait_for('File', 'Take a picture'); starts = camera_starts()
+    nodes = before_file = wait_for('File', 'Take a picture', 'Timer*'); starts = camera_starts()
     tap('File', nodes)
     nodes = wait_for('Open a file', 'Fit')
     picture('10f-file-mode')
-    need(not look('Timer*', nodes) and not look('Switch camera', nodes), 'the timer or the camera switch still shows in File', 'File shows neither timer nor camera switch')
+    places = lambda n: [look(k, n)['box'] for k in ('Fit', 'Face', 'Light', 'Timer*', 'Settings', 'Switch camera', 'Camera tools')]
+    need(places(nodes) == places(before_file), 'the icons moved when switching to File', 'every icon stays in its place in File')
+    need(look('Timer*', nodes)['enabled'] == 'true', 'the timer cannot be used in File')
+    need(look('Switch camera', nodes)['enabled'] == look('Camera tools', nodes)['enabled'] == 'false', 'the camera buttons can still be tapped in File', 'only the two camera buttons are switched off')
     tap('Video', nodes)
     wait_for('Record', 'Timer*', 'Switch camera')
     need(camera_starts() == starts, 'the camera started again when switching to File or Video', 'the camera kept running through File and Video')
@@ -517,7 +547,7 @@ def test10():
 
 
 def test11():
-    """Opens a sideways-stored photo of a real face and puts the avatar on it. Checks that the result is upright, shows the avatar on the face and does not keep the place where the photo was taken. Android's own window for choosing a file is not part of this."""
+    """Opens a sideways-stored photo of a real face and puts the avatar on it. Checks that the preview closes after saving and that the result is upright, shows the avatar on the face and does not keep the place where the photo was taken. Android's own window for choosing a file is not part of this."""
     from check_video import shows_test_head
     import numpy as np
     doing('making the test photo and opening it in the app')
@@ -530,10 +560,12 @@ def test11():
         need(time.time() < end, f'the photo was not opened. {line[-300:]}')
         time.sleep(1)
     need('failed' not in line, 'the photo could not be used: ' + line[line.index(' last ') + 6:][:300])
-    time.sleep(1); picture('11a-opened')
+    r, g, b = np.asarray(picture('11a-opened').resize((90, 200)))[20:160].reshape(-1, 3).mean(0)
+    need(r > g, f'the preview shows the green test camera instead of the photo ({r:.0f} red, {g:.0f} green)', 'the preview shows the photo')
     doing('waiting until the app has saved the photo with the avatar')
     p = saved_picture(before)
     keep(p, '11b-the-result')
+    closed(); picture('11c-after-saving')
     need(shows_test_head(p), 'the avatar is not on the face', 'the avatar is on the face')
     r, g, b = np.asarray(p.resize((180, 320)))[10, 20].astype(int)
     need(r > 180 and g < 80 and b < 80, 'the photo was turned the wrong way', 'the photo is the right way up')
@@ -673,7 +705,7 @@ def test13():
     need(number('Saturation', nodes) == 100 and number('Exposure', nodes) == 0, 'the sliders did not go back to normal', 'the sliders are back to normal')
     tap('Close', nodes)
     tap('File', home)
-    need(not look('Camera tools', wait_for('Open a file')), 'the camera tools still show in File', 'File shows no camera tools')
+    need(look('Camera tools', wait_for('Open a file', 'Camera tools'))['enabled'] == 'false', 'the camera tools can still be opened in File', 'the camera tools are switched off in File')
     return 'lock, sun and sliders work, in the live picture and in a taken one'
 
 
