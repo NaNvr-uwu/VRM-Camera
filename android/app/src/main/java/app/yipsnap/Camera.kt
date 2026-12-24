@@ -72,7 +72,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private var count = 0
     @Volatile var came = 0; private set
     @Volatile var skipped = 0; private set
-    fun note() = "camera $came skipped $skipped queued ${queued.get()} made $made spare ${spare.size} exposure $exposure focus ${if (auto) "auto" else "by hand"}${if (locked) " locked" else ""} lens $lens of $nearest aimed $result"
+    fun note() = "camera $came starts $session skipped $skipped queued ${queued.get()} made $made spare ${spare.size} exposure $exposure focus ${if (auto) "auto" else "by hand"}${if (locked) " locked" else ""} lens $lens of $nearest aimed $result"
     @Volatile private var closed = false
     @Volatile var front = true; private set
     @Volatile private var session = 0
@@ -81,12 +81,11 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
-    /** Takes single large pictures; only there in picture mode. */
+    /** Takes single large pictures. Always there, so that changing between video and picture does not restart the camera. */
     private var stills: ImageCapture? = null
 
-    /** `photos` also gets the camera ready for large single pictures. */
     @OptIn(ExperimentalCamera2Interop::class)
-    fun start(useFront: Boolean, large: Boolean, photos: Boolean = false) {
+    fun start(useFront: Boolean, large: Boolean) {
         front = useFront; val id = ++session
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -108,7 +107,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                 val analysis = builder.build()
                 analysis.setAnalyzer(copier) { take(it, useFront) }
                 provider.unbindAll(); stills = null; if (useFront != side) { auto = true; side = useFront }; letGo(); live = null; lens = -1f
-                if (photos) try {
+                try {
                     val c = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setFlashMode(ImageCapture.FLASH_MODE_OFF)
                         .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                             .setResolutionStrategy(ResolutionStrategy(Size(3840, 2160), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build()).build()

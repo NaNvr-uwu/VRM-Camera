@@ -469,16 +469,24 @@ def test9():
     return f'YipSnap {found[1]}, golden star'
 
 
+def camera_starts():
+    """How often the app has started or stopped the camera so far."""
+    time.sleep(3)
+    return int(re.findall(r'starts (\d+)', log('AVATAR'))[-1])
+
+
 def test10():
-    """Switches to Picture, takes a picture with the timer and opens it in the gallery. Checks that it is saved, upright, shows the avatar and carries no hidden notes. Then looks at File and goes back to Video."""
+    """Switches to Picture without the camera starting again, takes a picture with the timer and opens it in the gallery. Checks that it is saved, upright, shows the avatar and carries no hidden notes. Then looks at File and goes back to Video."""
     from check_video import shows_test_head
     before = saved('.jpg')
     start(demo=True, wait=3)
     home = ready()
     doing('switching to Picture')
+    starts = camera_starts()
     tap('Picture', home)
     nodes = wait_for('Take a picture', 'Timer: 3 seconds')
-    time.sleep(5); picture('10a-picture-mode')
+    need(camera_starts() == starts, 'the camera started again when switching to Picture', 'the camera kept running when switching to Picture')
+    time.sleep(2); picture('10a-picture-mode')
     doing('taking a picture')
     tap('Take a picture', nodes, pause=1); picture('10b-countdown')
     p = saved_picture(before)
@@ -496,12 +504,14 @@ def test10():
     need(shows_test_head(picture('10e-opened')), 'the gallery does not show the picture', 'the gallery shows the picture')
     tap('Close', nodes)
     doing('switching to File and back to Video')
-    tap('File', wait_for('File', 'Take a picture'))
+    nodes = wait_for('File', 'Take a picture'); starts = camera_starts()
+    tap('File', nodes)
     nodes = wait_for('Open a file', 'Fit')
     picture('10f-file-mode')
     need(not look('Timer*', nodes) and not look('Switch camera', nodes), 'the timer or the camera switch still shows in File', 'File shows neither timer nor camera switch')
     tap('Video', nodes)
     wait_for('Record', 'Timer*', 'Switch camera')
+    need(camera_starts() == starts, 'the camera started again when switching to File or Video', 'the camera kept running through File and Video')
     return f'{p.width} x {p.height}, avatar visible, in the gallery'
 
 

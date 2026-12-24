@@ -600,13 +600,13 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- recording ----------
-    private fun startCamera() { ring.hide(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false), mode == 1) }
+    private fun startCamera() { ring.hide(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
     /** What the round button does: 0 records a video, 1 takes a picture, 2 opens a file. */
     private var mode = 0
     private fun choose(m: Int) {
         if (m == mode || snapping) return
-        val other = (m == 1) != (mode == 1); mode = m; if (m < 2) prefs.edit().putInt("mode", m).apply() // the app never starts in File
-        say(""); paint(); if (other) startCamera() // large pictures need the camera set up differently
+        mode = m; if (m < 2) prefs.edit().putInt("mode", m).apply() // the app never starts in File
+        say(""); paint()
     }
     private var count = 0 // seconds left until recording starts or the picture is taken
     private fun countDown(then: () -> Unit) {
