@@ -140,6 +140,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var saveButton: TextView
     private lateinit var avatarButton: AvatarButton
     private lateinit var avatarName: TextView
+    private lateinit var fileAvatar: AvatarButton // the same two again, for an open file
+    private lateinit var fileAvatarName: TextView
     private lateinit var cancel: TextView
     private lateinit var waiting: FrameLayout
     private lateinit var circle: ProgressRing
@@ -184,8 +186,9 @@ class MainActivity : ComponentActivity() {
         // gallery, record, avatar, and the switch for what the round button does
         recordButton = RecordButton(this).apply { setOnClickListener { if (count > 0) stopCount() else if (stage.recorder != null) stop() else if (!starting && !snapping && current == null) when (mode) { 0 -> wantRecording(); 1 -> wantPicture(); else -> wantFile() } } }
         galleryButton = VideosButton(this).apply { contentDescription = "Your gallery"; setOnClickListener { galleryPage(); refreshPage() } }
-        avatarButton = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) pick.launch(arrayOf("*/*")) else open(if (opened == "av") "" else "av") } }
-        avatarName = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        fun chooser() = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) pick.launch(arrayOf("*/*")) else open(if (opened == "av") "" else "av") } }
+        fun nameBelow() = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        avatarButton = chooser(); avatarName = nameBelow(); fileAvatar = chooser(); fileAvatarName = nameBelow()
         flip = iconButton(Icon.FLIP, "Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
         tools = iconButton(Icon.TOOLS, "Camera tools") { open("cam") }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
         modes = LinearLayout(this).apply { background = Style.box(Style.firm, dp(22).toFloat()); setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -207,8 +210,10 @@ class MainActivity : ComponentActivity() {
             override fun onProgressChanged(b: SeekBar, p: Int, user: Boolean) { clip?.stills?.getOrNull(p)?.let(stage::showStill); for (i in 0 until stills.childCount) stills.getChildAt(i).alpha = if (i == p) 1f else .5f }
             override fun onStartTrackingTouch(b: SeekBar) {}; override fun onStopTrackingTouch(b: SeekBar) {} }) }
         clipRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), 0, dp(18), dp(10))
-            addView(stills, LinearLayout.LayoutParams(-1, dp(58))); addView(place, LinearLayout.LayoutParams(-1, dp(46)))
-            addView(LinearLayout(context).apply { addView(pill("Back to camera") { closeClip() }, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); saveButton = pill("Save video", true) { clipButton() }; addView(saveButton, LinearLayout.LayoutParams(0, dp(48), 1f)) }) }
+            addView(LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL
+                addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(stills, LinearLayout.LayoutParams(-1, dp(58))); addView(place, LinearLayout.LayoutParams(-1, dp(46))) }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(column(fileAvatar, 68, 68, fileAvatarName, 0), LinearLayout.LayoutParams(dp(76), -2).apply { marginStart = dp(12) }) }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            addView(LinearLayout(context).apply { addView(pill("Back to camera") { leaveClip() }, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); saveButton = pill("Save video", true) { clipButton() }; addView(saveButton, LinearLayout.LayoutParams(0, dp(48), 1f)) }) }
         tabRow = LinearLayout(this).apply { setPadding(dp(8), 0, dp(8), 0) }; quietOnes += tabRow
         dock.addView(mainRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }); dock.addView(clipRow, LinearLayout.LayoutParams(-1, -2)); dock.addView(tabRow, LinearLayout.LayoutParams(-1, dp(62)))
         sheet = Sheet(this, { (stage.height * .5f).toInt().coerceAtLeast(dp(200)) }) { open("") }.apply { visibility = View.GONE; setPadding(dp(12), dp(14), dp(6), dp(8)) }
@@ -304,7 +309,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> closeClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> leaveClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -327,12 +332,12 @@ class MainActivity : ComponentActivity() {
             for (t in kinds.keys) names.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(10), 0, dp(10), 0); isFocusable = true; isSelected = t == tab; if (t == tab) setTextColor(Style.dark) else shadowed(); asButton()
                 background = Style.box(if (t == tab) -1 else Color.TRANSPARENT, dp(21).toFloat()); setOnClickListener { currentFocus?.clearFocus(); tabs[opened] = t; fill() } }, LinearLayout.LayoutParams(-2, dp(42)))
             head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names) }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; prefs.edit().remove(key(s)).apply(); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
+            if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; keep(s); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
             if (opened == "cam") body.addView(label(if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2))
             if (opened == "set" || opened == "cam") options(tab, body, head)
             for (k in keys) if (k == "dynamic") body.addView(dynamicRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") body.addView(label("Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") body.addView(label(if (editing) "Only for this ${fileKind()}" else "Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
     }
@@ -343,7 +348,7 @@ class MainActivity : ComponentActivity() {
             contentDescription = "${s.name}, ${if (on) "on" else "off"}"
             addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(s.name, 15f).shadowed()); addView(label("Follows the light and colours around you", 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(Knob(context, on), LinearLayout.LayoutParams(dp(50), dp(30)))
-            setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = if (on) 0f else 1f; prefs.edit().putFloat(key(s), Settings[s.key]).apply(); fill() } }
+            setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = if (on) 0f else 1f; keep(s); fill() } }
     }
 
     private fun sliderRow(s: Slider, head: View, body: LinearLayout): View {
@@ -353,7 +358,6 @@ class MainActivity : ComponentActivity() {
             background = Style.box(Color.argb(38, 255, 255, 255), dp(10).toFloat(), Color.argb(60, 255, 255, 255), dp(1)); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or (if (s.from < 0) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0) or (if (s.step < 1) android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) }
         fun put() { val v = Settings[s.key]; b.progress = Math.round((v - s.from) / s.step); val r = Math.round(v * 10) / 10f; n.setText(if (r == Math.round(r).toFloat()) "${Math.round(r)}" else "$r") }
-        fun keepIt() = prefs.edit().putFloat(key(s), Settings[s.key]).apply()
         fun fade(on: Boolean) { // while a slider moves, only that slider stays in view
             sheet.background.alpha = if (on) 18 else 255; head.animate().alpha(if (on) .1f else 1f).setDuration(150).start()
             for (i in 0 until body.childCount) { val v = body.getChildAt(i); if (v !== row) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
@@ -361,8 +365,8 @@ class MainActivity : ComponentActivity() {
         b.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(x: SeekBar, p: Int, user: Boolean) { if (user) { Settings[s.key] = s.from + p * s.step; put(); passOn(s.key) } }
             override fun onStartTrackingTouch(x: SeekBar) { n.clearFocus(); fade(true) }
-            override fun onStopTrackingTouch(x: SeekBar) { fade(false); keepIt() } })
-        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keepIt(); passOn(s.key) }; put() }
+            override fun onStopTrackingTouch(x: SeekBar) { fade(false); keep(s) } })
+        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keep(s); passOn(s.key) }; put() }
         n.setOnEditorActionListener { _, _, _ -> typed(); n.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(n.windowToken, 0); true }
         n.setOnFocusChangeListener { _, on -> if (!on && !rebuilding) typed() }
         put(); row.addView(label(s.name, 15f).shadowed().apply { maxLines = 2 }, LinearLayout.LayoutParams(dp(108), -2)); row.addView(b, LinearLayout.LayoutParams(0, -1, 1f)); row.addView(n, LinearLayout.LayoutParams(dp(56), dp(36))); return row
@@ -419,14 +423,16 @@ class MainActivity : ComponentActivity() {
     private fun show(on: Boolean) { stage.avatarOn = on; prefs.edit().putBoolean("shown", on).apply(); drawAvatars() }
     private fun drawAvatars() {
         val a = avatars.find { it.id == active }; val on = stage.avatarOn && a != null
-        avatarButton.face = if (on) faces[active] else null; avatarButton.icon = Icon(if (a == null) Icon.PLUS else Icon.CLOSE, 0); avatarButton.invalidate()
-        avatarName.text = if (a == null) "Add avatar" else if (on) a.name else "No avatar"; avatarButton.contentDescription = if (a == null) "Add avatar" else "Avatar: ${avatarName.text}. Change"
+        for ((button, name) in listOf(avatarButton to avatarName, fileAvatar to fileAvatarName)) {
+            button.face = if (on) faces[active] else null; button.icon = Icon(if (a == null) Icon.PLUS else Icon.CLOSE, 0); button.invalidate()
+            name.text = if (a == null) "Add avatar" else if (on) a.name else "No avatar"; button.contentDescription = if (a == null) "Add avatar" else "Avatar: ${name.text}. Change"
+        }
         if (opened == "av") fill()
     }
     private fun avatarGrid(body: LinearLayout) {
         class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
         val list = avatars.map { a -> Item(a.name, faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
-            Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) } + Item("Add", null, Icon.PLUS, false, null) { pick.launch(arrayOf("*/*")) }
+            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { pick.launch(arrayOf("*/*")) }
         for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) { val it = four.getOrNull(i)
             addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
                 addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
@@ -730,6 +736,9 @@ class MainActivity : ComponentActivity() {
     /** A video or picture from the phone is open instead of the camera. */
     private val editing get() = clip != null || photo != null
     private fun wantFile() { if (avatars.isEmpty()) say("Add an avatar first.", 2000) else if (!coaching && !editing) pickFile.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }
+    private fun fileKind() = if (photo != null) "picture" else "video"
+    /** From here on, sliders count only for the open file. A file always gets an avatar, so "None" ends here. */
+    private fun beginTrial() { trial = HashMap(); if (!stage.avatarOn) show(true) }
     private var working = false
     private val clips = Executors.newSingleThreadExecutor()
     private fun work(on: Boolean) {
@@ -743,7 +752,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun left(began: Long, f: Float): String { val s = (SystemClock.elapsedRealtime() - began) / 1000f; if (f < .08f || s < 2) return ""; val n = maxOf(1, Math.round(s / f * (1 - f))); return "About $n second${if (n == 1) "" else "s"} left" }
     private fun openClip(uri: Uri) {
-        val c = Clip(applicationContext, uri); clip = c; deaf(); camera.stop(); stage.forgetFrames(); problem = ""; work(true); step(1, "Finding your face", 0f)
+        val c = Clip(applicationContext, uri); clip = c; beginTrial(); deaf(); camera.stop(); stage.forgetFrames(); problem = ""; work(true); step(1, "Finding your face", 0f)
         val began = SystemClock.elapsedRealtime()
         clips.execute {
             try {
@@ -755,7 +764,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun openPhoto(uri: Uri) {
-        val p = Photo(); photo = p; deaf(); camera.stop(); stage.forgetFrames(); problem = ""; work(true); step(1, "Finding the face")
+        val p = Photo(); photo = p; beginTrial(); deaf(); camera.stop(); stage.forgetFrames(); problem = ""; work(true); step(1, "Finding the face")
         clips.execute {
             try {
                 val f = photos.open(uri); photos.study(f)
@@ -774,12 +783,13 @@ class MainActivity : ComponentActivity() {
         clips.execute {
             try {
                 val uri = photos.make(f, photos.avatar(headFile(id)), true, "YipSnap_photo_"); val listed = publish(contentResolver, uri)
-                runOnUiThread { showGallery(); lastNote = "photo saved ${photos.note}"; if (photo === p) closeClip(); say(if (listed) "Saved to your gallery." else "Saved, but it may only show up in your phone's own gallery.", 2500) }
+                runOnUiThread { showGallery(); lastNote = "photo saved ${photos.note}"; if (photo === p) savedClip(if (listed) "Saved to your gallery." else "Saved, but it may only show up in your phone's own gallery.") }
             } catch (e: Throwable) { runOnUiThread { lastNote = "photo failed, $e"; work(false); say("The picture could not be saved: ${e.message}. Please tap Settings, More, Copy results.", 7000) } }
         }
     }
     private fun clipButton() {
         if (!working && editing && avatars.isEmpty()) { say("Add an avatar first.", 2000); return }
+        if (!working && changing) { say("One moment, the avatar is still loading…", 1500); return }
         photo?.let { photoButton(it); return }
         val c = clip ?: return
         if (working) { c.cancel = true; cancel.isEnabled = false; rest.text = "Cancelling…"; return }
@@ -787,12 +797,30 @@ class MainActivity : ComponentActivity() {
         clips.execute {
             try {
                 c.make(Avatar(headFile(id).readBytes()), prefs.getBoolean("soft", false), stage.hideLost) { f -> runOnUiThread { if (!c.cancel) step(2, "Adding your avatar", f, left(began, f)) } }
-                runOnUiThread { showGallery(); lastNote = "clip ${c.note}"; if (clip === c) closeClip(); say("Saved to your gallery.", 2500) }
+                runOnUiThread { showGallery(); lastNote = "clip ${c.note}"; if (clip === c) savedClip("Saved to your gallery.") }
             } catch (e: Throwable) { runOnUiThread { if (e !is Cancelled) lastNote = "clip failed, $e, ${c.note}"; work(false); say(if (e is Cancelled) "Cancelled." else "The video could not be made: ${e.message}. Please tap Settings, More, Copy results.", if (e is Cancelled) 1500 else 7000) } }
         }
     }
     private fun strip(c: Clip) { stills.removeAllViews(); for ((i, f) in c.stills.withIndex()) stills.addView(android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; setImageBitmap(f.picture); contentDescription = "Moment ${i + 1}"; setOnClickListener { place.progress = i } }, LinearLayout.LayoutParams(0, -1, 1f)) }
-    private fun closeClip() { clip?.cancel = true; clip = null; photo?.cancel = true; photo = null; work(false); stills.removeAllViews(); stage.showStill(null); say("", 0); startCamera(); listen() }
+    private fun closeClip() { clip?.cancel = true; clip = null; photo?.cancel = true; photo = null; trial = null; readSliders(); work(false); stills.removeAllViews(); stage.showStill(null); say("", 0); startCamera(); listen() }
+
+    /** Back to the camera without saving. What was changed for this file goes, and the user hears about it. */
+    private fun leaveClip() { val lost = adjusted().isNotEmpty(); closeClip(); if (lost) say("Not saved. Your adjustments were dropped.", 2500) }
+    /** The file is saved: closes the preview and, if sliders were moved, asks whether the avatar should keep them. */
+    private fun savedClip(note: String) { val moved = adjusted(); val kind = fileKind(); closeClip(); say(note, 2500); if (moved.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(active, moved, kind) }
+    private fun wantKeep(id: String, moved: List<Pair<Slider, Float>>, kind: String) {
+        val name = avatars.find { it.id == id }?.name ?: return
+        val names = moved.map { it.first.name }.let { if (it.size > 3) it.take(2) + "${it.size - 2} more" else it }
+        val what = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
+        val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); d.setCanceledOnTouchOutside(false)
+        d.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(22), dp(22), dp(22))
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(61, 44, 52)); cornerRadius = dp(26).toFloat() }
+            addView(label("${kind.replaceFirstChar { it.uppercase() }} saved", 21f, 700)); addView(label("Keep your adjustments for $name? You changed $what.", 15f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(20) })
+            addView(pill("Keep for $name", true) { d.dismiss(); prefs.edit().apply { for ((s, v) in moved) putFloat(key(s, id), v) }.apply(); if (id == active) readSliders(); say("Kept for $name.", 1800) }.apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, dp(50)))
+            addView(pill("Only this $kind") { d.dismiss() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) }) })
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); d.show()
+        d.window?.setLayout(minOf(dp(340), resources.displayMetrics.widthPixels - dp(48)), -2)
+    }
 
     // ---------- avatars: each has its own head file and slider settings ----------
     private class Saved(val id: String, var name: String)
@@ -806,15 +834,23 @@ class MainActivity : ComponentActivity() {
         active = prefs.getString("active", "")!!.takeIf { a -> avatars.any { it.id == a } } ?: avatars.firstOrNull()?.id ?: ""
     }
     private fun keepList() = prefs.edit().putString("avatars", avatars.joinToString("\n") { it.id + "\t" + it.name }).putString("active", active).apply()
-    private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = prefs.getFloat(key(s), s.normal).coerceIn(s.from, s.to); fill() }
+    /** What the sliders were moved to while a file is open, under the names they are saved with. It counts only for that file, unless the user keeps it after saving. Null without a file. */
+    private var trial: HashMap<String, Float>? = null
+    private fun stored(s: Slider) = prefs.getFloat(key(s), s.normal).coerceIn(s.from, s.to)
+    /** Remembers where a slider is now. */
+    private fun keep(s: Slider) { val t = trial; if (t != null && s.key !in Settings.shared) t[key(s)] = Settings[s.key] else prefs.edit().putFloat(key(s), Settings[s.key]).apply() }
+    /** The sliders of the avatar in use that differ from what is saved for it. */
+    private fun adjusted(): List<Pair<Slider, Float>> { val t = trial ?: return emptyList(); return Settings.groups.flatMap { it.second }.mapNotNull { s -> t[key(s)]?.takeIf { s.key !in Settings.shared && kotlin.math.abs(it - stored(s)) > s.step / 4 }?.let { s to it } } }
+    private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = trial?.get(key(s)) ?: stored(s); fill() }
     private fun activeName() = avatars.find { it.id == active }?.name ?: "none"
 
-    private fun use(id: String, a: Avatar?) { active = id; keepList(); readSliders(); stage.setAvatar(a); drawAvatars() }
+    private var changing = false // another avatar is being loaded
+    private fun use(id: String, a: Avatar?) { changing = false; active = id; keepList(); readSliders(); stage.setAvatar(a); drawAvatars() }
     private fun switchTo(id: String) {
-        say("Changing avatar…", 20_000); show(true)
+        say("Changing avatar…", 20_000); show(true); changing = true
         files.execute {
-            try { val a = Avatar(headFile(id).readBytes()); preview(id, a); runOnUiThread { if (avatars.any { it.id == id }) use(id, a); say("") } }
-            catch (e: Throwable) { runOnUiThread { say("This avatar could not be read: ${e.message}", 5000) } }
+            try { val a = Avatar(headFile(id).readBytes()); preview(id, a); runOnUiThread { changing = false; if (avatars.any { it.id == id }) use(id, a); say("") } }
+            catch (e: Throwable) { runOnUiThread { changing = false; say("This avatar could not be read: ${e.message}", 5000) } }
         }
     }
     /** Runs on the file thread. */
@@ -823,7 +859,7 @@ class MainActivity : ComponentActivity() {
         headFile(id).writeBytes(b); preview(id, a)
         runOnUiThread {
             // Fit starts fresh, but the light is the same room.
-            prefs.edit().apply { for (s in Settings.groups[1].second) putFloat(key(s, id), Settings[s.key]) }.apply()
+            prefs.edit().apply { for (s in Settings.groups[1].second) { putFloat(key(s, id), if (trial == null) Settings[s.key] else stored(s)); trial?.put(key(s, id), Settings[s.key]) } }.apply()
             avatars += Saved(id, name); show(true); use(id, a); say("$name added.", 1500)
         }
     }
@@ -836,8 +872,8 @@ class MainActivity : ComponentActivity() {
         return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to name
     }
     private fun load(uri: Uri) {
-        say("Loading the avatar…", 60_000)
-        files.execute { try { val (b, name) = read(uri); add(b, name) } catch (e: Throwable) { runOnUiThread { say("Could not load it: ${e.message}", 5000) } } }
+        say("Loading the avatar…", 60_000); changing = true
+        files.execute { try { val (b, name) = read(uri); add(b, name) } catch (e: Throwable) { runOnUiThread { changing = false; say("Could not load it: ${e.message}", 5000) } } }
     }
     /** A newer version of the same avatar: only the file and the picture change, name and sliders stay. */
     private fun replace(id: String, uri: Uri) {
@@ -876,7 +912,7 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("Cancel", null).setPositiveButton("Copy") { _, _ -> copySettings(others[i], to) }.show() }.show()
     }
     private fun copySettings(from: Saved, to: Saved) {
-        prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) { if (prefs.contains(key(s, from.id))) putFloat(key(s, to.id), prefs.getFloat(key(s, from.id), s.normal)) else remove(key(s, to.id)) } }.apply()
+        prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) { if (prefs.contains(key(s, from.id))) putFloat(key(s, to.id), prefs.getFloat(key(s, from.id), s.normal)) else remove(key(s, to.id)); trial?.remove(key(s, to.id)) } }.apply()
         if (to.id == active) readSliders()
         say("${to.name} now has the settings of ${from.name}.", 2500)
     }
