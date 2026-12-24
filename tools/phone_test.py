@@ -712,8 +712,25 @@ def test13():
     return 'lock, sun and sliders work, in the live picture and in a taken one'
 
 
+def settings_from_022(old):
+    """Puts the saved settings of the avatar in use back to how version 0.22 left them."""
+    shell(f'am force-stop {APP}')
+    adb('root'); adb('wait-for-device')
+    place = f'/data/data/{APP}/shared_prefs/app.xml'
+    text = shell(f'cat {place}')
+    found = re.search(r'<string name="active">([^<]+)</string>', text)
+    need(found, 'the saved settings do not name an avatar')
+    text = re.sub(r'\s*<(float|boolean) name="(room-light|[^"]*-(room|dynamic|match))"[^>]*/>', '', text)
+    text = text.replace('</map>', ''.join(f'<float name="s-{found[1]}-{k}" value="{v}" />\n' for k, v in old.items()) + '</map>')
+    with open('/tmp/settings.xml', 'w') as f:
+        f.write(text)
+    adb('push', '/tmp/settings.xml', '/data/local/tmp/settings.xml')
+    shell(f'cat /data/local/tmp/settings.xml > {place}')  # keeps the owner of the file
+    adb('unroot'); time.sleep(2); adb('wait-for-device')
+
+
 def test14():
-    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, with each of the three kinds of room light. Checks that the buttons work, that Off shows other colours than Simple, and that with Dynamic the avatar turns pink on the left and blue on the right."""
+    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, with each of the three kinds of room light. Checks that the buttons work, that Off shows other colours than Simple, and that with Dynamic the avatar turns pink on the left and blue on the right. Then puts back settings of 0.22 and checks what they become."""
     import numpy as np
     subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
     adb('push', '/tmp/lamps.jpg', f'{FILES}/photo.jpg')
@@ -766,6 +783,18 @@ def test14():
     keep(row, '14g-off-simple-dynamic')
     need(dynamic > simple + 40, f'the avatar hardly took on the light of the lamps ({simple:.0f} with Simple, {dynamic:.0f} with Dynamic)', 'with Dynamic the avatar is pink on the left and blue on the right')
     need(apart > 4, f'Off looks the same as Simple ({apart:.1f} apart)', 'Off shows other colours than Simple')
+    for old, says in (({'dynamic': '1.0', 'match': '60.0'}, 'Each side takes on the light it gets'), ({'match': '0.0'}, "The avatar's own colours")):
+        doing(f'updating from 0.22 with {" and ".join(f"{k} {v}" for k, v in old.items())}')
+        settings_from_022(old)
+        start(demo=True)
+        home = ready()
+        tap('Light', home)
+        nodes = wait_for(says, 'Strength', 'Close')
+        want = '60' if 'dynamic' in old else '90'  # Match room at 0 is now Off, so Strength starts at its normal place again
+        need(look(want, nodes), f'Strength is not {want} after the update', f'the old settings became "{says}", Strength {want}')
+    picture('14h-after-the-update')
+    tap('Room light: Simple', nodes)
+    wait_for('One colour and brightness for the whole head')
     return f'colour difference between the sides: {simple:.0f} with Simple, {dynamic:.0f} with Dynamic; Off and Simple {apart:.1f} apart'
 
 
