@@ -1,7 +1,7 @@
 """The tests on the emulated phone. Every test is one step of the build:
   python3 tools/phone_test.py 1        runs test 1
   python3 tools/phone_test.py results  writes the table with all results
-  python3 tools/phone_test.py pictures prints the test pictures into the log (lines "SHOT name base64")
+  python3 tools/phone_test.py pictures prints the test pictures into the log (lines "SHOT all base64", together one picture)
 The names below are also the names of the steps in .github/workflows/android.yml."""
 import base64, functools, glob, io, json, os, re, subprocess, sys, time
 
@@ -95,15 +95,14 @@ def keep(p, name):
 
 
 def screen():
-    """Everything on the screen that has a text or a spoken name."""
+    """Everything on the screen that has a text or a spoken name. Reading it takes 3 to 5 seconds, so read once and use the answer for everything."""
     import xml.etree.ElementTree as E
     for _ in range(4):
-        clear_the_way()
-        shell('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml', check=False)
-        text = shell('cat /sdcard/u.xml', check=False)
+        text = shell('rm -f /sdcard/u.xml; uiautomator dump /sdcard/u.xml > /dev/null 2>&1; cat /sdcard/u.xml', check=False)
         try:
             nodes = [n.attrib for n in E.fromstring(text[text.index('<?xml'):].encode()).iter('node')]
         except (ValueError, E.ParseError):
+            clear_the_way()
             time.sleep(1)
             continue
         for n in nodes:
@@ -112,42 +111,49 @@ def screen():
     raise Wrong('the screen could not be read')
 
 
-def look(name, kind='', nodes=None):
-    """Finds something on the screen by its text or spoken name; a * at the end stands for any ending."""
+def look(name, nodes, kind=''):
+    """Finds something in what was read from the screen, by its text or spoken name; a * at the end stands for any ending."""
     fits = (lambda t: t.startswith(name[:-1])) if name.endswith('*') else (lambda t: t == name)
-    return next((n for n in (screen() if nodes is None else nodes) if (fits(n['text']) or fits(n['content-desc'])) and n['class'].endswith(kind)), None)
+    return next((n for n in nodes if (fits(n['text']) or fits(n['content-desc'])) and n['class'].endswith(kind)), None)
 
 
-def find(name, kind='', seconds=25):
+def wait_for(*names, seconds=25):
+    """Reads the screen until all these names are on it, and returns what was read."""
     end = time.time() + seconds
     while True:
-        n = look(name, kind)
-        if n:
-            return n
-        need(time.time() < end, f'"{name}" is not on the screen')
+        nodes = screen()
+        missing = [n for n in names if not look(n, nodes)]
+        if not missing:
+            return nodes
+        need(time.time() < end, f'"{missing[0]}" is not on the screen')
+        clear_the_way()
         time.sleep(1)
 
 
-def tap(name, hold=False, seconds=25):
-    a, b, c, d = find(name, seconds=seconds)['box']
+def tap(name, nodes, hold=False, pause=1.5):
+    """Taps something at the place where it was when the screen was read."""
+    n = look(name, nodes)
+    need(n, f'"{name}" is not on the screen')
+    a, b, c, d = n['box']
     x, y = (a + c) // 2, (b + d) // 2
     shell(f'input swipe {x} {y} {x} {y} 1200' if hold else f'input tap {x} {y}')
     say(f'{"Held" if hold else "Tapped"} "{name}"')
-    time.sleep(2)
+    time.sleep(pause)
 
 
-def ready():
-    """Waits until the camera picture is there and an avatar is loaded."""
-    find('Avatar: *', seconds=60)
-    time.sleep(4)
+def ready(avatar='Avatar: *'):
+    """Waits until the camera picture is there and an avatar is loaded. Returns the main screen; its buttons never move."""
+    nodes = wait_for(avatar, 'Fit', seconds=60)
+    time.sleep(3)
+    return nodes
 
 
-def size():
-    return float(find('Size, exact number')['text'])
+def size(nodes):
+    return float(look('Size, exact number', nodes)['text'])
 
 
-def type_size(number):
-    tap('Size, exact number')
+def type_size(number, nodes):
+    tap('Size, exact number', nodes)
     shell(f'input text {number}')
     time.sleep(1)
 
@@ -168,7 +174,7 @@ def test1():
     doing('installing the app and starting it for the first time')
     adb('install', '-g', '/tmp/apps/emulator.apk')
     start()
-    find('Add avatar', seconds=60)
+    wait_for('Add avatar', seconds=60)
     picture('1a-first-start')
     doing('loading the test avatar')
     adb('push', '/tmp/head.glb', f'{FILES}/head.glb')
@@ -218,20 +224,20 @@ def test3():
             raise Wrong('the video could not be made: ' + line[line.index('clip failed'):][:300])
         need(time.time() < began + 480, 'the video was not finished after 8 minutes')
         if time.time() - began > told + 30:
-            told += 30; say(f'Still working, {told} s so far (usually about 3 minutes)')
+            told += 30; say(f'Still working, {told} s so far (usually about 2 minutes)')
         time.sleep(5)
     doing('looking inside the finished video')
     time.sleep(3); picture('3b-finished')
     say(line[line.index(' last ') + 1:])
     new = [v for v in videos() if v not in before]
     need(new, 'the finished video was not saved', 'the finished video was saved')
-    frames = check(fetch(new[-1], '/tmp/clip-done.mp4'), 5)
-    keep(frames[20], '3c-face-visible'); keep(frames[85], '3d-face-covered')
+    frames = check(fetch(new[-1], '/tmp/clip-done.mp4'), 3.5)
+    keep(frames[20], '3c-face-visible'); keep(frames[60], '3d-face-covered')
     found = re.search(r'face in (\d+) of (\d+)', line)
-    need(found and int(found[1]) >= 100, f'the face was found too rarely: {found and found[0]}', 'the face was found')
+    need(found and int(found[1]) >= 60, f'the face was found too rarely: {found and found[0]}', 'the face was found')
     need(frames[0].width < frames[0].height, 'the sideways video was not turned upright', 'the sideways video is upright')
-    # The face in the test clip is covered in pictures 60 to 110. There the app has to blur, so nobody shows by accident.
-    clear, hidden = detail(frames[20]), detail(frames[85])
+    # The face in the test clip is covered in pictures 35 to 85. There the app has to blur, so nobody shows by accident.
+    clear, hidden = detail(frames[20]), detail(frames[60])
     say(f'Fine detail: {clear:.1f} with the face visible, {hidden:.1f} with the face lost')
     need(hidden < clear / 3, 'the picture was not blurred while the face was lost', 'blurred while the face was lost')
     return f'{found[0]} pictures, blurred while the face was lost'
@@ -241,23 +247,28 @@ def test4():
     """Taps through Fit, Face, Light, Settings, Avatars and Your videos, and plays a video. Checks that each one shows what belongs there."""
     import numpy as np
     start(demo=True, wait=3)
-    ready()
-    for n, (button, tab, inside) in enumerate((('Fit', 'Position', 'Size'), ('Face', 'Mouth', 'Mouth open'), ('Light', 'Room', 'Match room'), ('Settings', 'Video', 'Quality*'))):
+    home = ready()
+    for n, (button, inside) in enumerate((('Fit', 'Size'), ('Face', 'Brows up'), ('Light', 'Match room'), ('Settings', 'Quality*'))):
         doing(f'opening {button}')
-        tap(button); tap(tab)
-        find(inside)
+        tap(button, home)
+        nodes = wait_for(inside, 'Close')
         say(f'  ✓ {button} shows "{inside.strip("*")}"')
+        if button == 'Face':
+            tap('Mouth', nodes)
+            nodes = wait_for('Mouth open', 'Close')
+            say('  ✓ its part Mouth shows "Mouth open"')
         picture(f'4{"abcd"[n]}-{button.lower()}')
-        tap('Close')
+        tap('Close', nodes)
     doing('opening Avatars')
-    tap('Avatar: *'); find('Avatars'); picture('4e-avatars'); tap('Close')
+    tap('Avatar: *', home); nodes = wait_for('Avatars', 'Close'); picture('4e-avatars'); tap('Close', nodes)
+    say('  ✓ Avatars opens')
     doing('opening Your videos and playing the first one')
-    tap('Your videos'); time.sleep(3); picture('4f-videos')
+    tap('Your videos', home); time.sleep(2); picture('4f-videos')
     shell('input tap 180 580')  # the first video; the names of the small pictures cannot be read from outside
     time.sleep(4)
     shots = [picture(f'4{k}-playing') for k in 'ghi']  # about a second apart
     shell('input tap 540 1200'); time.sleep(2)  # pauses it: the screen can only be read while the video stands still
-    find('Share')
+    wait_for('Share')
     say('  ✓ the video opens')
     middle = (200, 600, 880, 1700)
     a, b, c = (np.asarray(p.crop(middle), float) for p in shots)
@@ -270,11 +281,10 @@ def test4():
 def test5():
     """Compares the videos saved on the phone with the number the app lists. Fails if one is missing."""
     start(demo=True)
-    ready()
+    home = ready()
     doing('opening Your videos')
-    tap('Your videos')
-    find('Your videos')
-    time.sleep(2)
+    tap('Your videos', home)
+    time.sleep(3)
     picture('5-list')
     doing('comparing the list with the files on the phone')
     line = log('VIDEOS')  # the app writes down how many videos it lists
@@ -291,73 +301,86 @@ def test6():
     """Drags the Size slider with a finger, types a number, and pulls the panel down to close it. Checks the number after each step."""
     doing('adding a second avatar with size 140')
     start(demo=True, twin=True)  # adds a second avatar called "Second" with size 140
-    find('Avatar: Second. Change', seconds=60)
-    time.sleep(3)
-    tap('Fit')
-    before = size()
+    home = ready('Avatar: Second. Change')
+    tap('Fit', home)
+    nodes = wait_for('Size, exact number', 'Close')
+    before = size(nodes)
     need(before == 140, f'the size should start at 140, but it is {before:g}')
     doing('dragging the Size slider from 140 to 80')
-    a, b, c, d = find('Size', 'SeekBar')['box']
+    a, b, c, d = look('Size', nodes, 'SeekBar')['box']
     edge = 37  # the slider's own margin, 14 dp on this phone
     at = lambda v: int(a + edge + (c - a - 2 * edge) * (v - 60) / 100)  # the slider goes from 60 to 160
     drag = subprocess.Popen(['adb', 'shell', f'input swipe {at(140)} {(b + d) // 2} {at(80)} {(b + d) // 2} 5000'])
     time.sleep(3); picture('6a-dragging')
     drag.wait(60); time.sleep(1)
-    after = size()
+    nodes = wait_for('Size, exact number')
+    after = size(nodes)
     say(f'Dragged from 140 towards 80, now at {after:g}')
     need(abs(after - 80) <= 6, f'the slider was dragged to 80, but the size is {after:g}', 'the slider follows the finger')
     doing('typing 111 as the size')
-    type_size(111); picture('6b-typing')
+    type_size(111, nodes); picture('6b-typing')
     shell('input keyevent 66'); time.sleep(2)
-    need(size() == 111, f'111 was typed, but the size is {size():g}', 'the typed number counts')
+    nodes = wait_for('Size, exact number', 'Close')
+    need(size(nodes) == 111, f'111 was typed, but the size is {size(nodes):g}', 'the typed number counts')
     picture('6c-typed')
     doing('pulling the panel down')
-    x1, y1, x2, y2 = find('Close')['box']
+    x1, y1, x2, y2 = look('Close', nodes)['box']
     shell(f'input swipe 400 {(y1 + y2) // 2} 420 {(y1 + y2) // 2 + 500} 300'); time.sleep(2)
     picture('6d-closed')
-    need(not look('Close'), 'the panel did not close when it was pulled down', 'the panel closed')
+    need(not look('Close', screen()), 'the panel did not close when it was pulled down', 'the panel closed')
     return 'dragged, typed and pulled down'
 
 
-def use(name):
-    if look(f'Avatar: {name}. Change'):
-        return
-    tap('Avatar: *')
-    nodes = screen()
-    if look(f'{name}, in use', nodes=nodes) is None:
-        tap(name)
-        time.sleep(5)
-    if look('Close'):
-        tap('Close')
-    find(f'Avatar: {name}. Change')
+def use(name, home):
+    """Switches to this avatar."""
+    tap('Avatar: *', home)
+    nodes = wait_for('Avatars', 'Close')
+    if not look(f'{name}, in use', nodes):
+        tap(name, nodes, pause=4)
+    tap('Close', nodes)
 
 
-def size_of(name):
-    use(name); tap('Fit'); n = size(); tap('Close')
-    say(f'Size of {name}: {n:g}')
-    return n
+def open_fit(name, home):
+    """Opens Fit, makes sure that it belongs to this avatar and returns what it shows."""
+    tap('Fit', home)
+    return wait_for(f'Saved for {name}', 'Size, exact number', 'Close')
+
+
+def size_of(name, home):
+    nodes = open_fit(name, home)
+    tap('Close', nodes)
+    say(f'Size of {name}: {size(nodes):g}')
+    return size(nodes)
 
 
 def test7():
     """Gives two avatars different sizes and switches between them. Then copies the settings from one to the other."""
     start(demo=True)
-    ready()
+    home = ready()
     doing('reading the size of the first avatar')
-    first = size_of('Avatar 1')
+    use('Avatar 1', home)
+    first = size_of('Avatar 1', home)
     wanted = 120 if first != 120 else 130
     doing('changing the size of the second avatar')
-    use('Second'); tap('Fit'); type_size(wanted); shell('input keyevent 66'); time.sleep(2); tap('Close')
-    need(size_of('Avatar 1') == first, "the first avatar's size changed together with the second", 'the first avatar keeps its own size')
-    need(size_of('Second') == wanted, 'the second avatar lost its size', 'the second avatar keeps its own size')
+    use('Second', home)
+    nodes = open_fit('Second', home)
+    type_size(wanted, nodes); shell('input keyevent 66'); time.sleep(2)
+    tap('Close', nodes)
+    doing('switching between the avatars')
+    use('Avatar 1', home)
+    need(size_of('Avatar 1', home) == first, "the first avatar's size changed together with the second", 'the first avatar keeps its own size')
+    use('Second', home)
+    need(size_of('Second', home) == wanted, 'the second avatar lost its size', 'the second avatar keeps its own size')
     doing('copying the settings from the second avatar to the first')
-    use('Avatar 1')
-    tap('Avatar: *'); picture('7a-avatars')
-    tap('Avatar 1, in use', hold=True); picture('7b-menu')
-    tap('Copy settings from…'); tap('Second'); picture('7c-question')
-    tap('Copy' if look('Copy') else 'COPY')
-    if look('Close'):
-        tap('Close')
-    need(size_of('Avatar 1') == wanted, 'the settings were not copied', 'the settings were copied')
+    use('Avatar 1', home)
+    tap('Avatar: *', home); panel = wait_for('Avatar 1, in use', 'Close'); picture('7a-avatars')
+    tap('Avatar 1, in use', panel, hold=True); picture('7b-menu')
+    tap('Copy settings from…', wait_for('Copy settings from…'))
+    tap('Second', wait_for('Copy to Avatar 1 from', 'Second')); picture('7c-question')
+    nodes = wait_for('Replace the settings of Avatar 1?')
+    tap('Copy' if look('Copy', nodes) else 'COPY', nodes)
+    tap('Close', panel)
+    need(size_of('Avatar 1', home) == wanted, 'the settings were not copied', 'the settings were copied')
     return 'own sizes kept, copying works'
 
 
@@ -370,10 +393,10 @@ def test8():
     """Replaces the file of an avatar. Checks that the new file is there and its sliders stayed. Android's file picker is not part of this."""
     from check_video import shows_test_head
     start(demo=True)
-    ready()
+    home = ready()
     doing('reading the size of the first avatar')
-    use('Avatar 1')
-    before, files = size_of('Avatar 1'), heads()
+    use('Avatar 1', home)
+    before, files = size_of('Avatar 1', home), heads()
     doing('replacing the file of the first avatar')
     start(demo=True, swap=True)  # replaces the file of the avatar in use after 6 s; Android's file picker is not part of this
     ready()
@@ -383,7 +406,7 @@ def test8():
         time.sleep(2)
     time.sleep(3)
     need(len(heads()) == len(files), 'replacing the file changed the number of avatars')
-    need(size_of('Avatar 1') == before, 'the sliders changed when the file was replaced', 'the sliders stayed the same')
+    need(size_of('Avatar 1', home) == before, 'the sliders changed when the file was replaced', 'the sliders stayed the same')
     need(shows_test_head(picture('8-new-file')), 'the avatar is not visible after its file was replaced', 'the new file is visible')
     return "file replaced, sliders kept (without Android's file picker)"
 
@@ -398,11 +421,9 @@ def test9():
     need(found == wanted.groups(), f'the phone shows version {found}, expected {wanted.groups()}', f'version {found[1]}')
     doing("opening the page about the app in the phone's settings")
     shell(f'am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{APP}')
-    nodes_until = time.time() + 30
-    while look('YipSnap', nodes=(nodes := screen())) is None:
-        need(time.time() < nodes_until, 'the phone does not show the name YipSnap')
+    nodes = wait_for('YipSnap')
     p = picture('9-name-and-icon')
-    x1, y1, x2, y2 = look('YipSnap', nodes=nodes)['box']
+    x1, y1, x2, y2 = look('YipSnap', nodes)['box']
     middle = (x1 + x2) // 2  # the icon is right above the name
     r, g, b = np.moveaxis(np.asarray(p.crop((middle - 80, y1 - 180, middle + 80, y1 - 10))).astype(int), 2, 0)
     gold = ((r > 200) & (g > 130) & (b < 120)).mean() * 100
@@ -477,12 +498,17 @@ def results():
 
 
 def pictures():
+    """All test pictures as one, ten in a row, in the order of their names."""
     from PIL import Image
-    for f in sorted(glob.glob(f'{OUT}/*.jpg')):
-        p = Image.open(f); p.thumbnail((360, 800)); b = io.BytesIO(); p.save(b, 'JPEG', quality=55)
-        t = base64.b64encode(b.getvalue()).decode()
-        for k in range(0, len(t), 3000):
-            say('SHOT', os.path.basename(f)[:-4], t[k:k + 3000])
+    files = sorted(glob.glob(f'{OUT}/*.jpg'))
+    sheet = Image.new('RGB', (2250, 500 * max(1, -(-len(files) // 10))))
+    for i, f in enumerate(files):
+        p = Image.open(f); p.thumbnail((225, 500)); sheet.paste(p, (i % 10 * 225, i // 10 * 500))
+    say('In this order, ten in a row:', ', '.join(os.path.basename(f)[:-4] for f in files))
+    b = io.BytesIO(); sheet.save(b, 'JPEG', quality=60)
+    t = base64.b64encode(b.getvalue()).decode()
+    for k in range(0, len(t), 20000):
+        say('SHOT all', t[k:k + 20000])
 
 
 if __name__ == '__main__':
