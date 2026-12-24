@@ -26,6 +26,7 @@ NAMES = {
     13: 'Focus, exposure and colours of the camera',
     14: 'Dynamic lighting gives the avatar the light of the room',
     15: 'The heat test runs through and puts everything back',
+    16: 'Change the avatar of an open file and choose whether adjustments stay',
 }
 say = functools.partial(print, flush=True)
 
@@ -777,6 +778,74 @@ def test15():
     home = wait_for('Settings', 'Your gallery')
     tap('Settings', home); tap('More', wait_for('More', 'Close')); wait_for('Heat test', 'Copy results'); picture('15c-where-it-is')
     return 'all 13 parts measured, test recording deleted, normal picture back'
+
+
+def test16():
+    """Opens a photo with the first avatar, changes to the second one in the preview and makes it bigger. Checks that the app asks after saving, that "Only this picture" keeps the old size and "Keep" the new one, and that going back without saving drops the change."""
+    from check_video import shows_test_head
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/photo.jpg'], check=True, timeout=120)
+    adb('push', '/tmp/photo.jpg', f'{FILES}/photo.jpg')
+    doing('making sure that there are two avatars')
+    start(demo=True)
+    home = ready()
+    if len(heads()) < 2:
+        start(demo=True, twin=True)
+        home = ready('Avatar: Second. Change')
+    use('Second', home); old = size_of('Second', home)
+    use('Avatar 1', home); first = size_of('Avatar 1', home)
+    new = 150 if old != 150 else 145
+
+    def opened(avatar):
+        """Opens the photo and waits for its preview, with this avatar in use."""
+        doing('opening the photo')
+        start(photo=True)  # without the test helper that saves by itself
+        nodes = wait_for('Save picture', 'Back to camera', f'Avatar: {avatar}. Change', 'Fit', seconds=60)
+        need(not look('Record', nodes), 'the camera buttons show in the preview')
+        return nodes
+
+    def bigger(nodes):
+        """Changes the size, only for this file."""
+        tap('Fit', nodes)
+        panel = wait_for('Only for this picture', 'Size, exact number', 'Close')
+        need(size(panel) == old, f'the preview should start with size {old:g}, but it shows {size(panel):g}')
+        type_size(new, panel); shell('input keyevent 66'); time.sleep(2)
+        need(size(wait_for('Size, exact number')) == new, 'the typed size does not count')
+        tap('Close', panel)
+
+    nodes = opened('Avatar 1'); picture('16a-preview')
+    doing('changing the avatar in the preview')
+    tap('Avatar: *', nodes)
+    panel = wait_for('Avatars', 'Second', 'Close'); picture('16b-avatars')
+    need(not look('None', panel), '"None" can be chosen although a file is open')
+    tap('Second', panel, pause=4); tap('Close', panel)
+    nodes = wait_for('Avatar: Second. Change', 'Save picture')
+    say('  ✓ the avatar changed and the photo stayed open')
+    bigger(nodes); picture('16c-bigger')
+    doing('saving, and keeping the change only for this picture')
+    before = saved('.jpg')
+    tap('Save picture', nodes)
+    p = saved_picture(before); keep(p, '16d-the-result')
+    need(shows_test_head(p), 'the avatar is missing in the saved picture', 'the avatar is in the saved picture')
+    nodes = wait_for('Picture saved', 'Keep for Second', 'Only this picture', seconds=40); picture('16e-question')
+    need(any(n['text'].endswith('You changed Size.') for n in nodes), 'the question does not say what was changed', 'the app asks and says what was changed')
+    tap('Only this picture', nodes)
+    home = closed()
+    need(size_of('Second', home) == old, 'the size was kept although it was only for this picture', 'the saved size did not change')
+    doing('going back without saving')
+    bigger(nodes := opened('Second'))
+    tap('Back to camera', nodes)
+    home = closed()
+    need(size_of('Second', home) == old, 'the size was kept although nothing was saved', 'without saving, the change is dropped')
+    doing('saving again, and keeping the change for the avatar')
+    bigger(nodes := opened('Second'))
+    before = saved('.jpg')
+    tap('Save picture', nodes); saved_picture(before)
+    tap('Keep for Second', wait_for('Keep for Second', seconds=40))
+    home = closed()
+    need(size_of('Second', home) == new, 'the size was not kept for the avatar', 'the new size is kept for the avatar')
+    use('Avatar 1', home)
+    need(size_of('Avatar 1', home) == first, 'the other avatar changed too', 'the other avatar did not change')
+    return 'avatar changed in the preview, adjustments kept only when wanted'
 
 
 # ---------- running and reporting ----------
