@@ -397,8 +397,8 @@ class Light(val c: FloatArray, val side: Float, val shine: FloatArray? = null)
  *  The result holds a, b.x, b.y, b.z with three colours each, then the glow behind the head: its middle, how it changes to the right and upwards. */
 object Shine {
     /** Places on the face without lips, eyes or much beard, as numbers of the tracker's points, and where each one faces when looking straight at the camera. */
-    val spots = intArrayOf(151, 5, 195, 199, 69, 299, 104, 333, 50, 280, 117, 346, 205, 425, 187, 411, 123, 352)
-    private val ways = floatArrayOf(0f, .27f, .96f, 0f, .55f, .84f, 0f, .78f, .63f, 0f, -.16f, .99f, -.42f, .23f, .88f, .42f, .23f, .88f, -.6f, .27f, .75f, .6f, .27f, .75f, -.57f, .24f, .78f, .57f, .24f, .78f,
+    val spots = intArrayOf(151, 5, 195, 199, 69, 299, 50, 280, 117, 346, 205, 425, 187, 411, 123, 352)
+    private val ways = floatArrayOf(0f, .27f, .96f, 0f, .55f, .84f, 0f, .78f, .63f, 0f, -.16f, .99f, -.42f, .23f, .88f, .42f, .23f, .88f, -.57f, .24f, .78f, .57f, .24f, .78f,
         -.63f, .34f, .69f, .63f, .34f, .69f, -.42f, .07f, .91f, .42f, .07f, .91f, -.67f, -.16f, .73f, .67f, -.16f, .73f, -.88f, .13f, .45f, .88f, .13f, .45f)
     private val skin = floatArrayOf(1.34f, .88f, .70f) // the usual tint of skin, dark or light; only its hue counts
     private fun lum(c: FloatArray) = c[0] * .3f + c[1] * .59f + c[2] * .11f
@@ -423,11 +423,11 @@ object Shine {
         // How bright it is comes from the room alone. Taken from the face, dark skin would make the avatar dark and light skin make it pale.
         val r = FloatArray(3) { max(.0005f, room[it]).pow(2.2f) }
         val level = ((lum(r) / .2f).pow(.75f) * .62f).coerceIn(.12f, 1.25f)
-        // Coloured light tints face and room alike. A tint that only one of them has is a painted wall, clothes or the skin itself.
+        // The tint is read from the face, but counts only as far as the room has it too. Otherwise it may be the skin itself, and a tint that only the room has is a painted wall or clothes.
         val x = FloatArray(3) { ln((mean[it] / lum(mean) / skin[it]).coerceIn(.2f, 3f)) }; val y = FloatArray(3) { ln((r[it] / lum(r)).coerceIn(.2f, 3f)) }
         fun dot(p: FloatArray, q: FloatArray) = p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
-        val lx = sqrt(dot(x, x)) + 1e-4f; val ly = sqrt(dot(y, y)) + 1e-4f; val same = max(0f, dot(x, y) / lx / ly) * sqrt(lx * ly)
-        val hue = FloatArray(3) { exp((x[it] / lx + y[it] / ly) / 2 * same) }; val h = lum(hue)
+        val lx = sqrt(dot(x, x)) + 1e-4f; val ly = sqrt(dot(y, y)) + 1e-4f; val both = (dot(x, y) / lx / ly * sqrt(ly / lx)).coerceIn(0f, 1f)
+        val hue = FloatArray(3) { exp(x[it] * both) }; val h = lum(hue)
         val o = FloatArray(21) { i -> if (i < 12) fit[i % 3][i / 3] * hue[i % 3] / h * level else glow[i - 12] }
         return if (o.all { it.isFinite() }) o else null
     }

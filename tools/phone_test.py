@@ -533,6 +533,7 @@ def test12():
     import numpy as np
     subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
     adb('push', '/tmp/lamps.jpg', f'{FILES}/photo.jpg')
+    heads = []
 
     def colours(name):
         """Red minus blue on the left and on the right of the avatar's head."""
@@ -544,6 +545,7 @@ def test12():
         side = lambda x: np.asarray(p.crop([int(v * k) for v in (x, 1000, x + 140, 1250)]), float).mean((0, 1))
         l, r = side(620), side(940)
         say(f'Left {l.round()}, right {r.round()}')
+        heads.append(p.crop([int(v * k) for v in (400, 600, 1300, 1700)]).resize((450, 550)))
         return (l[0] - l[2]) - (r[0] - r[2])
     doing('saving the photo without dynamic lighting')
     off = colours('12a-off')
@@ -559,6 +561,8 @@ def test12():
     doing('saving the same photo with dynamic lighting')
     on = colours('12c-on')
     say(f'Difference between left and right: {off:.0f} without, {on:.0f} with dynamic lighting')
+    from PIL import Image
+    both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '12d-off-and-on')
     need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
     return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
 
