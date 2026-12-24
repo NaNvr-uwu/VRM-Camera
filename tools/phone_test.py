@@ -238,7 +238,8 @@ def test3():
 
 
 def test4():
-    """Taps through Fit, Face, Light, Settings, Avatars and Your videos, and opens a video. Checks that each one shows what belongs there."""
+    """Taps through Fit, Face, Light, Settings, Avatars and Your videos, and plays a video. Checks that each one shows what belongs there."""
+    import numpy as np
     start(demo=True, wait=3)
     ready()
     for n, (button, tab, inside) in enumerate((('Fit', 'Position', 'Size'), ('Face', 'Mouth', 'Mouth open'), ('Light', 'Room', 'Match room'), ('Settings', 'Video', 'Quality*'))):
@@ -253,7 +254,16 @@ def test4():
     doing('opening Your videos and playing the first one')
     tap('Your videos'); time.sleep(3); picture('4f-videos')
     shell('input tap 180 580')  # the first video; the names of the small pictures cannot be read from outside
-    find('Share'); say('  ✓ the video opens'); time.sleep(3); picture('4g-playing')
+    time.sleep(4)
+    shots = [picture(f'4{k}-playing') for k in 'ghi']  # about a second apart
+    shell('input tap 540 1200'); time.sleep(2)  # pauses it: the screen can only be read while the video stands still
+    find('Share')
+    say('  ✓ the video opens')
+    middle = (200, 600, 880, 1700)
+    a, b, c = (np.asarray(p.crop(middle), float) for p in shots)
+    change = max(np.abs(a - b).mean(), np.abs(b - c).mean())
+    say(f'Change between the pictures: {change:.1f}')
+    need(change > .5, 'the video does not play, its picture stands still', 'the video plays')
     return 'Fit, Face, Light, Settings, Avatars and Your videos'
 
 
@@ -310,6 +320,8 @@ def test6():
 
 
 def use(name):
+    if look(f'Avatar: {name}. Change'):
+        return
     tap('Avatar: *')
     nodes = screen()
     if look(f'{name}, in use', nodes=nodes) is None:
@@ -335,9 +347,10 @@ def test7():
     wanted = 120 if first != 120 else 130
     doing('changing the size of the second avatar')
     use('Second'); tap('Fit'); type_size(wanted); shell('input keyevent 66'); time.sleep(2); tap('Close')
-    need(size_of('Second') == wanted, 'the second avatar lost its size', 'the second avatar keeps its own size')
     need(size_of('Avatar 1') == first, "the first avatar's size changed together with the second", 'the first avatar keeps its own size')
+    need(size_of('Second') == wanted, 'the second avatar lost its size', 'the second avatar keeps its own size')
     doing('copying the settings from the second avatar to the first')
+    use('Avatar 1')
     tap('Avatar: *'); picture('7a-avatars')
     tap('Avatar 1, in use', hold=True); picture('7b-menu')
     tap('Copy settings from…'); tap('Second'); picture('7c-question')
