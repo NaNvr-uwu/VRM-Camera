@@ -28,9 +28,21 @@ class Wrong(Exception):
     """What went wrong, in plain words."""
 
 
-def need(ok, wrong):
+now = ['starting']
+
+
+def doing(what):
+    """Says what comes next; if it goes wrong, the report names it."""
+    now[0] = what
+    say(f'\n> {what}')
+
+
+def need(ok, wrong, good=''):
+    """Stops the test if something is not as it should be; otherwise ticks it off."""
     if not ok:
         raise Wrong(wrong)
+    if good:
+        say(f'  ✓ {good}')
 
 
 # ---------- talking to the phone ----------
@@ -151,23 +163,29 @@ def fetch(name, to):
 
 # ---------- the tests ----------
 def test1():
+    """Checks that the app installs and starts, shows the test avatar over the camera picture, and that the live microphone hears something."""
     from check_video import shows_test_head
+    doing('installing the app and starting it for the first time')
     adb('install', '-g', '/tmp/apps/emulator.apk')
     start()
     find('Add avatar', seconds=60)
     picture('1a-first-start')
+    doing('loading the test avatar')
     adb('push', '/tmp/head.glb', f'{FILES}/head.glb')
     start(demo=True, ear=True)
     ready()
     time.sleep(8)
-    need(shows_test_head(picture('1b-test-avatar')), 'the test avatar is not visible')
+    need(shows_test_head(picture('1b-test-avatar')), 'the test avatar is not visible', 'the test avatar is visible')
+    doing('checking the live microphone')
     heard = re.search(r' ear (\d+) (.*?) voice ', log('AVATAR'))
-    need(heard and int(heard[1]) > 0 and heard[2] == 'null', f'the live microphone does not work: {heard and heard[0]}')
+    need(heard and int(heard[1]) > 0 and heard[2] == 'null', f'the live microphone does not work: {heard and heard[0]}', 'the live microphone hears something')
     return 'avatar visible, live microphone hears'
 
 
 def test2():
+    """Records about 14 seconds with the avatar. Checks that the file is saved, long enough, not black, has sound and shows the avatar."""
     from check_video import check, shows_test_head
+    doing('recording a video')
     before = videos()
     start(demo=True, hd=True, wait=10, record=14)  # starts recording by itself after 8 s and a countdown of 10 s
     time.sleep(13); picture('2a-countdown')
@@ -177,19 +195,23 @@ def test2():
         need(time.time() < end, f'no video was saved. {log("AVATAR")[-300:]}')
         time.sleep(2)
     time.sleep(4)
+    doing('looking inside the recorded video')
     frames = check(fetch(new[-1], '/tmp/recording.mp4'), 6)
     keep(frames[len(frames) // 2], '2c-from-the-recording')
-    need(shows_test_head(frames[len(frames) // 2]), 'the avatar is missing in the recorded video')
+    need(shows_test_head(frames[len(frames) // 2]), 'the avatar is missing in the recorded video', 'the avatar is in the recorded video')
     return 'picture, sound and avatar are in the video'
 
 
 def test3():
+    """Puts the avatar on a ready-made sideways video of a face that is covered for a while. Checks that the result is saved, upright, has picture and sound, and is blurred while the face is covered."""
     from check_video import check, detail
+    doing('making the test clip and opening it in the app')
     before = videos()
     subprocess.run([sys.executable, 'tools/make_test_clip.py', '/tmp/clip.mp4'], check=True, timeout=240)
     adb('push', '/tmp/clip.mp4', f'{FILES}/clip.mp4')
     start(auto=True, hd=False, clip=True)
     time.sleep(6); picture('3a-opening')
+    doing('waiting until the app has put the avatar on the clip')
     began = time.time(); told = 0
     while 'making' not in (line := log('AVATAR')):
         if 'clip failed' in line:
@@ -198,61 +220,73 @@ def test3():
         if time.time() - began > told + 30:
             told += 30; say(f'Still working, {told} s so far (usually about 3 minutes)')
         time.sleep(5)
+    doing('looking inside the finished video')
     time.sleep(3); picture('3b-finished')
     say(line[line.index(' last ') + 1:])
     new = [v for v in videos() if v not in before]
-    need(new, 'the finished video was not saved')
+    need(new, 'the finished video was not saved', 'the finished video was saved')
     frames = check(fetch(new[-1], '/tmp/clip-done.mp4'), 5)
     keep(frames[20], '3c-face-visible'); keep(frames[85], '3d-face-covered')
     found = re.search(r'face in (\d+) of (\d+)', line)
-    need(found and int(found[1]) >= 100, f'the face was found too rarely: {found and found[0]}')
-    need(frames[0].width < frames[0].height, 'the sideways video was not turned upright')
+    need(found and int(found[1]) >= 100, f'the face was found too rarely: {found and found[0]}', 'the face was found')
+    need(frames[0].width < frames[0].height, 'the sideways video was not turned upright', 'the sideways video is upright')
     # The face in the test clip is covered in pictures 60 to 110. There the app has to blur, so nobody shows by accident.
     clear, hidden = detail(frames[20]), detail(frames[85])
     say(f'Fine detail: {clear:.1f} with the face visible, {hidden:.1f} with the face lost')
-    need(hidden < clear / 3, 'the picture was not blurred while the face was lost')
+    need(hidden < clear / 3, 'the picture was not blurred while the face was lost', 'blurred while the face was lost')
     return f'{found[0]} pictures, blurred while the face was lost'
 
 
 def test4():
+    """Taps through Fit, Face, Light, Settings, Avatars and Your videos, and opens a video. Checks that each one shows what belongs there."""
     start(demo=True, wait=3)
     ready()
     for n, (button, tab, inside) in enumerate((('Fit', 'Position', 'Size'), ('Face', 'Mouth', 'Mouth open'), ('Light', 'Room', 'Match room'), ('Settings', 'Video', 'Quality*'))):
+        doing(f'opening {button}')
         tap(button); tap(tab)
         find(inside)
+        say(f'  ✓ {button} shows "{inside.strip("*")}"')
         picture(f'4{"abcd"[n]}-{button.lower()}')
         tap('Close')
+    doing('opening Avatars')
     tap('Avatar: *'); find('Avatars'); picture('4e-avatars'); tap('Close')
+    doing('opening Your videos and playing the first one')
     tap('Your videos'); time.sleep(3); picture('4f-videos')
     shell('input tap 180 580')  # the first video; the names of the small pictures cannot be read from outside
-    find('Share'); time.sleep(3); picture('4g-playing')
+    find('Share'); say('  ✓ the video opens'); time.sleep(3); picture('4g-playing')
     return 'Fit, Face, Light, Settings, Avatars and Your videos'
 
 
 def test5():
+    """Compares the videos saved on the phone with the number the app lists. Fails if one is missing."""
     start(demo=True)
     ready()
+    doing('opening Your videos')
     tap('Your videos')
     find('Your videos')
     time.sleep(2)
     picture('5-list')
+    doing('comparing the list with the files on the phone')
     line = log('VIDEOS')  # the app writes down how many videos it lists
     listed = re.search(r'(\d+) in the list', line)
     need(listed, 'the app did not say how many videos it lists')
     listed, files = int(listed[1]), videos()
     say(f'On the phone: {len(files)}, in the app: {listed}')
     need(files, 'there is no video on the phone, because no earlier test saved one')
-    need(len(files) == listed, f'{len(files)} videos are on the phone, but the app lists {listed}')
+    need(len(files) == listed, f'{len(files)} videos are on the phone, but the app lists {listed}', 'every video on the phone is in the list')
     return f'{listed} of {len(files)} videos listed'
 
 
 def test6():
+    """Drags the Size slider with a finger, types a number, and pulls the panel down to close it. Checks the number after each step."""
+    doing('adding a second avatar with size 140')
     start(demo=True, twin=True)  # adds a second avatar called "Second" with size 140
     find('Avatar: Second. Change', seconds=60)
     time.sleep(3)
     tap('Fit')
     before = size()
     need(before == 140, f'the size should start at 140, but it is {before:g}')
+    doing('dragging the Size slider from 140 to 80')
     a, b, c, d = find('Size', 'SeekBar')['box']
     edge = 37  # the slider's own margin, 14 dp on this phone
     at = lambda v: int(a + edge + (c - a - 2 * edge) * (v - 60) / 100)  # the slider goes from 60 to 160
@@ -261,15 +295,17 @@ def test6():
     drag.wait(60); time.sleep(1)
     after = size()
     say(f'Dragged from 140 towards 80, now at {after:g}')
-    need(abs(after - 80) <= 6, f'the slider was dragged to 80, but the size is {after:g}')
+    need(abs(after - 80) <= 6, f'the slider was dragged to 80, but the size is {after:g}', 'the slider follows the finger')
+    doing('typing 111 as the size')
     type_size(111); picture('6b-typing')
     shell('input keyevent 66'); time.sleep(2)
-    need(size() == 111, f'111 was typed, but the size is {size():g}')
+    need(size() == 111, f'111 was typed, but the size is {size():g}', 'the typed number counts')
     picture('6c-typed')
+    doing('pulling the panel down')
     x1, y1, x2, y2 = find('Close')['box']
     shell(f'input swipe 400 {(y1 + y2) // 2} 420 {(y1 + y2) // 2 + 500} 300'); time.sleep(2)
     picture('6d-closed')
-    need(not look('Close'), 'the panel did not close when it was pulled down')
+    need(not look('Close'), 'the panel did not close when it was pulled down', 'the panel closed')
     return 'dragged, typed and pulled down'
 
 
@@ -291,20 +327,24 @@ def size_of(name):
 
 
 def test7():
+    """Gives two avatars different sizes and switches between them. Then copies the settings from one to the other."""
     start(demo=True)
     ready()
+    doing('reading the size of the first avatar')
     first = size_of('Avatar 1')
     wanted = 120 if first != 120 else 130
+    doing('changing the size of the second avatar')
     use('Second'); tap('Fit'); type_size(wanted); shell('input keyevent 66'); time.sleep(2); tap('Close')
-    need(size_of('Second') == wanted, 'the second avatar lost its size')
-    need(size_of('Avatar 1') == first, "the first avatar's size changed together with the second")
+    need(size_of('Second') == wanted, 'the second avatar lost its size', 'the second avatar keeps its own size')
+    need(size_of('Avatar 1') == first, "the first avatar's size changed together with the second", 'the first avatar keeps its own size')
+    doing('copying the settings from the second avatar to the first')
     tap('Avatar: *'); picture('7a-avatars')
     tap('Avatar 1, in use', hold=True); picture('7b-menu')
     tap('Copy settings from…'); tap('Second'); picture('7c-question')
     tap('Copy' if look('Copy') else 'COPY')
     if look('Close'):
         tap('Close')
-    need(size_of('Avatar 1') == wanted, 'the settings were not copied')
+    need(size_of('Avatar 1') == wanted, 'the settings were not copied', 'the settings were copied')
     return 'own sizes kept, copying works'
 
 
@@ -314,11 +354,14 @@ def heads():
 
 
 def test8():
+    """Replaces the file of an avatar. Checks that the new file is there and its sliders stayed. Android's file picker is not part of this."""
     from check_video import shows_test_head
     start(demo=True)
     ready()
+    doing('reading the size of the first avatar')
     use('Avatar 1')
     before, files = size_of('Avatar 1'), heads()
+    doing('replacing the file of the first avatar')
     start(demo=True, swap=True)  # replaces the file of the avatar in use after 6 s; Android's file picker is not part of this
     ready()
     end = time.time() + 40
@@ -327,17 +370,20 @@ def test8():
         time.sleep(2)
     time.sleep(3)
     need(len(heads()) == len(files), 'replacing the file changed the number of avatars')
-    need(size_of('Avatar 1') == before, 'the sliders changed when the file was replaced')
-    need(shows_test_head(picture('8-new-file')), 'the avatar is not visible after its file was replaced')
+    need(size_of('Avatar 1') == before, 'the sliders changed when the file was replaced', 'the sliders stayed the same')
+    need(shows_test_head(picture('8-new-file')), 'the avatar is not visible after its file was replaced', 'the new file is visible')
     return "file replaced, sliders kept (without Android's file picker)"
 
 
 def test9():
+    """Checks the version, the name YipSnap and the golden star icon, as the phone shows them."""
     import numpy as np
+    doing('checking the version')
     wanted = re.search(r'versionCode = (\d+); versionName = "([^"]+)"', open('android/app/build.gradle.kts').read())
     info = shell(f'dumpsys package {APP}')
     found = re.search(r'versionCode=(\d+)', info)[1], re.search(r'versionName=(\S+)', info)[1]
-    need(found == wanted.groups(), f'the phone shows version {found}, expected {wanted.groups()}')
+    need(found == wanted.groups(), f'the phone shows version {found}, expected {wanted.groups()}', f'version {found[1]}')
+    doing("opening the page about the app in the phone's settings")
     shell(f'am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{APP}')
     nodes_until = time.time() + 30
     while look('YipSnap', nodes=(nodes := screen())) is None:
@@ -348,7 +394,7 @@ def test9():
     r, g, b = np.moveaxis(np.asarray(p.crop((middle - 80, y1 - 180, middle + 80, y1 - 10))).astype(int), 2, 0)
     gold = ((r > 200) & (g > 130) & (b < 120)).mean() * 100
     say(f'Icon: {gold:.0f} % of it is gold')
-    need(gold > 4, 'the icon is not the golden star')
+    need(gold > 4, 'the icon is not the golden star', 'the golden star icon')
     return f'YipSnap {found[1]}, golden star'
 
 
@@ -364,7 +410,7 @@ def run(n):
     note = lambda result, text: json.dump({'result': result, 'text': text, 'seconds': round(time.time() - began)}, open(f'{RESULTS}/{n}.json', 'w'))
     began = time.time()
     note('did not finish', '')
-    say(f'Test {n} of {len(NAMES)}: {NAMES[n]}')
+    say(f'Test {n} of {len(NAMES)}: {NAMES[n]}\n{globals()[f"test{n}"].__doc__}')
     adb('logcat', '-b', 'all', '-c', check=False)
     wrong = text = ''
     try:
@@ -376,21 +422,27 @@ def run(n):
     except Exception as e:  # a fault in the test itself also counts as failed
         import traceback; traceback.print_exc()
         wrong = f'the test itself broke: {type(e).__name__}: {e}'
-    if crash := crashes():
-        say(crash[-6000:]); wrong = 'the app crashed' + (f'; {wrong}' if wrong else '')
-    if wrong:
-        try:
-            picture(f'{n}-when-it-failed')
-            say('Readable on the screen:', ' | '.join(t for x in screen() if (t := x['content-desc'] or x['text']))[:1500])
-        except Exception:
-            pass
-        say('::group::What the app wrote last')
-        say('\n'.join(l[-700:] for l in adb('logcat', '-d', '-s', 'AVATAR', 'VIDEOS', check=False).splitlines()[-8:]))
-        say('::endgroup::')
+    crash = crashes()
+    if crash:
+        wrong = 'the app crashed' + (f'; {wrong}' if wrong else '')
     wrong = ' '.join(wrong.split())
-    note('failed' if wrong else 'passed', wrong or text)
-    say(f'::error title=Test {n} of {len(NAMES)} failed::{NAMES[n]}: {wrong}' if wrong else f'PASSED: {text}')
-    return 1 if wrong else 0
+    note('failed' if wrong else 'passed', f'While {now[0]}: {wrong}' if wrong else text)
+    if not wrong:
+        say(f'\nPASSED: {text}')
+        return 0
+    say('\n::group::Technical details, for Claude')
+    try:
+        picture(f'{n}-when-it-failed')
+        say('Readable on the screen:', ' | '.join(t for x in screen() if (t := x['content-desc'] or x['text']))[:1500])
+    except Exception:
+        pass
+    say(crash[-6000:])
+    say('\n'.join(l[-700:] for l in adb('logcat', '-d', '-s', 'AVATAR', 'VIDEOS', check=False).splitlines()[-8:]))
+    say('::endgroup::')
+    # The last lines of the step and the box at the top of the page say the same: what was tried and what went wrong.
+    say(f'\nTEST {n} FAILED\n  What it was doing: {now[0]}\n  What went wrong:   {wrong}\n  Picture:           {n}-when-it-failed.jpg in "test-pictures", at the bottom of the run page\n')
+    say(f'::error title=Test {n} failed - {NAMES[n]}::While {now[0]}: {wrong}')
+    return 1
 
 
 def results():
