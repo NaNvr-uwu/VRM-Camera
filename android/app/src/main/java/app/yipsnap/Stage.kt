@@ -103,6 +103,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     override fun onDrawFrame(gl: GL10?) {
         val t0 = System.nanoTime()
         val s = still; val f = s ?: due(true)
+        painter.graded = s == null
         if (f != null) {
             if (s == null || stillNew) { stillNew = false; painter.picture(f.picture) }
             painter.size(f.w, f.h)
@@ -136,10 +137,20 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
             val k = min(viewW / p.w.toFloat(), viewH / p.h.toFloat()); val w = (p.w * k).toInt(); val h = (p.h * k).toInt()
             // Upright pictures start right below the clock and run down behind the buttons; wide ones sit in the middle of the free space.
             val top = if (h > viewH * .6f) min(topEdge, viewH - h) else max(0, (viewH - floor - h) / 2 + topEdge / 2)
-            rise(p, top, w, h, s != null)
+            rise(p, top, w, h, s != null); placed = Placed((viewW - w) / 2f, top - lift, w, h, p.turn, p.mirror)
             painter.blend(if (p.hide) null else p.head, p.turn, p.mirror, (viewW - w) / 2, viewH - h - top + lift.toInt(), w, h, easeOff, p.hide)
         }
         if (f != null) drawing += ((System.nanoTime() - t0) / 1e6f - drawing) * .1f
+    }
+
+    private class Placed(val x: Float, val y: Float, val w: Int, val h: Int, val turn: Int, val mirror: Boolean)
+    @Volatile private var placed: Placed? = null
+    /** Which place of the camera's own, sideways picture lies under this point of the screen; both from 0 to 1. Null beside the picture. */
+    fun under(x: Float, y: Float): FloatArray? {
+        val p = placed ?: return null; val v = (y - p.y) / p.h; var u = (x - p.x) / p.w
+        if (u !in 0f..1f || v !in 0f..1f) return null
+        if (p.mirror) u = 1 - u
+        val (tx, ty) = Shaders.turn(p.turn); return floatArrayOf(tx[0] * u + tx[1] * v + tx[2], ty[0] * u + ty[1] * v + ty[2])
     }
 
     /** Hears what the microphone hears, while live listening or recording is on. Keeps three seconds of numbers, no sound. */
