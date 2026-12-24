@@ -279,8 +279,16 @@ def test4():
 
 
 def test5():
-    """Compares the videos saved on the phone with the number the app lists. Fails if one is missing."""
-    start(demo=True)
+    """Makes ten short recordings in a row. Then compares the videos saved on the phone with the number the app lists. Fails if one is missing."""
+    doing('making ten short recordings in a row')
+    before = len(videos())
+    start(demo=True, rounds=10)
+    end = time.time() + 240
+    while not (done := re.search(r'done, (\d+) saved', log('ROUNDS'))):
+        need(time.time() < end, f'the ten recordings were not finished after 4 minutes. {log("AVATAR")[-300:]}')
+        time.sleep(3)
+    need(int(done[1]) == 10, f'only {done[1]} of 10 recordings were saved. {log("AVATAR")[-300:]}', 'ten recordings were saved')
+    need(len(videos()) == before + 10, f'10 recordings were saved, but {len(videos()) - before} new files are on the phone')
     home = ready()
     doing('opening Your videos')
     tap('Your videos', home)

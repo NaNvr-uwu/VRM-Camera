@@ -227,14 +227,22 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 
 /**
  * Makes a finished video visible in the gallery. Android still looks at the file for a moment after it was closed;
- * announcing it during that moment can make the entry disappear, so this waits first and then checks.
+ * announcing it during that moment can make the entry disappear. So this waits first and then
+ * checks the entry itself, because the file can also be opened while it is still hidden. True once the video is in the list the app reads.
  */
 fun publish(r: android.content.ContentResolver, uri: Uri): Boolean {
     Thread.sleep(500)
-    r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
-    repeat(4) { try { r.openFileDescriptor(uri, "r")?.use { return true } } catch (_: Exception) {}; Thread.sleep(250) }
+    repeat(4) {
+        try { r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) } catch (_: Exception) {}
+        Thread.sleep(250)
+        if (listed(r, uri)) return true
+    }
     return false
 }
+/** Is this video in the list, and no longer hidden? */
+private fun listed(r: android.content.ContentResolver, uri: Uri): Boolean = try {
+    r.query(uri, arrayOf(MediaStore.Video.Media._ID), "is_pending = 0", null, null)?.use { it.moveToFirst() } == true
+} catch (_: Exception) { false }
 
 /** Listens without recording, so the live picture can use the voice too. Nothing is saved. */
 class Ear(private val voice: Voice) {
