@@ -8,12 +8,12 @@ val copyFaceModel by tasks.registering(Copy::class) {
 tasks.named("preBuild") { dependsOn(copyFaceModel) }
 
 android {
-    namespace = "app.vrmcamera"
+    namespace = "app.yipsnap"
     compileSdk = 36
     defaultConfig {
         applicationId = "app.yipsnap"
         minSdk = 29; targetSdk = 36
-        versionCode = 15; versionName = "0.15"
+        versionCode = 16; versionName = "0.16"
         ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a") }
     }
     // The build on GitHub hands over the key. Without it the app stays unsigned and cannot be installed.

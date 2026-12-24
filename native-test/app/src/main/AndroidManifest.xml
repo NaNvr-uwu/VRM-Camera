@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-feature android:name="android.hardware.camera.any" />
-    <application android:label="Head speed test" android:icon="@android:drawable/ic_menu_camera" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+    <application android:label="YipSnap speed test" android:icon="@android:drawable/ic_menu_camera" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
             <intent-filter>

@@ -1,4 +1,4 @@
-package app.vrmcamera.speedtest
+package app.yipsnap.speedtest
 
 import android.Manifest
 import android.content.ClipData

@@ -8,10 +8,10 @@ val copyFaceModel by tasks.registering(Copy::class) {
 tasks.named("preBuild") { dependsOn(copyFaceModel) }
 
 android {
-    namespace = "app.vrmcamera.speedtest"
+    namespace = "app.yipsnap.speedtest"
     compileSdk = 36
     defaultConfig {
-        applicationId = "app.vrmcamera.speedtest"
+        applicationId = "app.yipsnap.speedtest"
         minSdk = 28; targetSdk = 36
         versionCode = 1; versionName = "1"
         ndk { abiFilters += "arm64-v8a" }

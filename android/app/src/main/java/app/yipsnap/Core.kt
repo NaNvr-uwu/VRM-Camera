@@ -1,4 +1,4 @@
-package app.vrmcamera
+package app.yipsnap
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

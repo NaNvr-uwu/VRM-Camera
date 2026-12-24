@@ -1,4 +1,4 @@
-package app.vrmcamera
+package app.yipsnap
 
 import android.Manifest
 import android.content.ClipData

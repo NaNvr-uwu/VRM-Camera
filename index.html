@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Avatar head test</title>
+<title>YipSnap web version</title>
 <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><meta name="theme-color" content="#120d0b">
 <style>
@@ -44,7 +44,7 @@ p{margin:0;color:var(--dim);max-width:65ch}
 <body>
 <main>
 <section>
-  <h1>Avatar head test</h1>
+  <h1>YipSnap web version</h1>
   <p id="off" role="status">Saving the app on this phone for offline use…</p>
   <div id="pin">
   <div id="stage"><video id="vid" playsinline muted></video><canvas id="gl" width="2" height="2"></canvas><div id="msg" role="status">First load the head file, then start a camera. The video and the avatar stay on your device.</div></div>
@@ -758,7 +758,7 @@ $('copy').onclick = async () => {
 $('pinb').onclick = () => { const on = document.body.classList.toggle('pinned'); $('pinb').textContent = 'Pin preview: ' + (on ? 'on' : 'off'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden && stream) { stop(); say('Paused because you left the page. Start the camera again.'); } });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 6. Ready for offline use.'; navigator.storage?.persist?.(); })
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('off').textContent = 'Version 7. Ready for offline use.'; navigator.storage?.persist?.(); })
     .catch(e => { $('off').textContent = 'Offline use is not ready: ' + e.message; });
 }
 </script>

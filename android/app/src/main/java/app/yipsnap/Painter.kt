@@ -1,4 +1,4 @@
-package app.vrmcamera
+package app.yipsnap
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
