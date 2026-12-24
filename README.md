@@ -1,6 +1,12 @@
 # YipSnap
 
-Puts a 3D avatar head over your face, live or in a finished video. Everything runs on your device.
-No avatar is included: load your own head file (GLB with ARKit blendshapes). Do not commit avatar files here.
+Android app that puts a 3D avatar head over your face, live, in recordings and in existing videos. Everything runs on your phone, and the app has no internet access.
+No avatar is included: load your own head file (GLB or VRM with ARKit blendshapes). Do not commit avatar files here.
 
-Libraries: MediaPipe Tasks Vision (Apache-2.0), three.js (MIT), Mediabunny (MPL-2.0).
+[Download the app](https://github.com/NaNvr-uwu/YipSnap/releases/download/native-app/yipsnap.apk) (test version, Android 10 or newer)
+
+- `android/`: the app
+- `face_landmarker.bin`: the face tracking model, built into the app
+- `index.html`, `icon.png`, `sw.js`: the download page. It replaced an earlier web version, which is in the history up to commit b42c0c7.
+
+Libraries: MediaPipe Tasks Vision (Apache-2.0). Font: Outfit (OFL).
