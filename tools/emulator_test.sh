@@ -3,7 +3,7 @@
 set -e
 python3 tools/make_test_head.py /tmp/head.glb; timeout 120 pip install -q pillow av numpy
 A=app.vrmcamera; D=/sdcard/Android/data/$A/files
-adb install -g /tmp/emulator.apk; adb logcat -c
+adb shell settings put global hide_error_dialogs 1; adb install -g /tmp/emulator.apk; adb logcat -c
 shot() { adb exec-out screencap -p > /tmp/s.png; python3 -c "
 from PIL import Image; import base64
 i=Image.open('/tmp/s.png').convert('RGB'); i.thumbnail((360,800)); i.save('/tmp/s.jpg',quality=55); b=base64.b64encode(open('/tmp/s.jpg','rb').read()).decode()
@@ -23,6 +23,6 @@ echo "CLIP $(adb logcat -d -s AVATAR | tail -1 | grep -o 'last .*')"
 F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); adb pull "/sdcard/DCIM/AvatarCamera/$F" /tmp/c.mp4; python3 tools/check_video.py /tmp/c.mp4 /tmp/v.png 85
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
 # every panel of the new screen, and the list of videos
-adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 14; shot I; sleep 6; shot J; sleep 6; shot K; sleep 6; shot L; sleep 7; shot M
+adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 16; shot I; sleep 8; shot J; sleep 8; shot K; sleep 8; shot L; sleep 9; shot M; sleep 9; shot N
 adb logcat -d | grep -E "AndroidRuntime|FATAL|vrmcamera.*(Exception|Error)|libc *: Fatal|GL error" | head -40 || true
 adb shell pidof $A || { echo "THE APP IS NOT RUNNING"; adb logcat -d | tail -150; exit 1; }

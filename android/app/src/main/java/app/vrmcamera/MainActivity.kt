@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera() else ask.launch(Manifest.permission.CAMERA)
         ViewCompat.setAccessibilityLiveRegion(message, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
         tick()
-        if (intent.getBooleanExtra("tour", false)) for ((i, k) in listOf("fit", "face", "set", "av", "").withIndex()) main.postDelayed({ open(k); if (k == "face") { tabs[k] = "Mouth"; fill() }; if (k.isEmpty()) videosPage() }, 14_000L + i * 9_000) // for the automatic test
+        if (intent.getBooleanExtra("tour", false)) for ((i, k) in listOf("fit", "face", "set", "av", "", "play").withIndex()) main.postDelayed({ if (k == "play") { films.firstOrNull()?.let(::play); return@postDelayed }; open(k); if (k == "face") { tabs[k] = "Mouth"; fill() }; if (k.isEmpty()) videosPage() }, 14_000L + i * 9_000) // for the automatic test
         intent.getIntExtra("record", 0).let { n -> if (n > 0) main.postDelayed({ wantRecording(); main.postDelayed({ stop() }, (n + prefs.getInt("wait", 3)) * 1000L) }, 8000) }
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
@@ -226,7 +226,7 @@ class MainActivity : ComponentActivity() {
                 if (k == "timer" && wait > 0) addView(label("$wait", 12f, 700).apply { setTextColor(Style.strong); gravity = Gravity.CENTER; background = Style.box(-1, dp(9).toFloat()); setPadding(dp(5), 0, dp(5), 0) }, FrameLayout.LayoutParams(-2, dp(18), Gravity.BOTTOM or Gravity.END)) }
             tabRow.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; isFocusable = true; background = Style.box(if (on) Style.strong else Color.TRANSPARENT, dp(16).toFloat()); isSelected = on
                 contentDescription = if (k == "timer") "Timer: ${if (wait == 0) "off" else "$wait seconds"}" else name; asButton()
-                addView(pic, LinearLayout.LayoutParams(dp(48), dp(30))); addView(label(name, 13f).apply { if (!on) shadowed(); maxLines = 1; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
+                addView(pic, LinearLayout.LayoutParams(dp(48), dp(30))); addView(label(name, 13f).apply { gravity = Gravity.CENTER; if (!on) shadowed(); maxLines = 1; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
                 setOnClickListener { if (k == "timer") { val n = when (wait) { 0 -> 3; 3 -> 10; else -> 0 }; prefs.edit().putInt("wait", n).apply(); say(if (n == 0) "Timer off" else "Recording starts after $n seconds", 1800); paint() } else open(if (on) "" else k) }
             }, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(1); marginEnd = dp(1) })
         }
