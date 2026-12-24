@@ -747,8 +747,8 @@ class MainActivity : ComponentActivity() {
             try {
                 c.study(if (demo) { t -> Found(M4.move(M4.id(), 0f, 0f, -45f), mapOf("jawOpen" to .3f), null) } else null) { f -> runOnUiThread { if (clip === c && !c.cancel) step(1, "Finding your face", f, left(began, f)) } }
                 c.markStills(stage.hideLost)
-                runOnUiThread { if (clip === c) { work(false); strip(c); place.max = c.stills.size - 1; place.progress = c.stills.size / 2; stage.showStill(c.stills[c.stills.size / 2]); lastNote = "clip ${c.note}"; say("Adjust the avatar, then tap Save video.", 2500)
-                    if (auto) main.postDelayed(::clipButton, 6000) } }
+                runOnUiThread { if (clip === c) { strip(c); place.max = c.stills.size - 1; place.progress = c.stills.size / 2; stage.showStill(c.stills[c.stills.size / 2]) { if (clip === c) { if (c.cancel) { closeClip(); say("Cancelled.", 1500); return@showStill }; work(false); lastNote = "clip ${c.note}"; say("Adjust the avatar, then tap Save video.", 2500)
+                    if (auto) main.postDelayed(::clipButton, 6000) } } } }
             } catch (e: Throwable) { runOnUiThread { if (clip === c) { lastNote = "clip failed, $e"; closeClip(); say(if (e is Cancelled) "Cancelled." else "Could not use this clip: ${e.message}.", if (e is Cancelled) 1500 else 6000) } } }
         }
     }
@@ -760,8 +760,8 @@ class MainActivity : ComponentActivity() {
                 if (demo && f.head == null) { f.head = M4.move(M4.id(), 0f, 0f, -45f); f.raw = mapOf("jawOpen" to .3f) }
                 check(f.head != null) { "no face was found in it" }
                 p.full = f; p.view = Frame(photos.small(f, 1280), 0, false, 0, 0).also { it.head = f.head; it.raw = f.raw; it.light = f.light }
-                runOnUiThread { if (photo === p) { work(false); stage.showStill(p.view); lastNote = "photo ${f.w} × ${f.h}"; say("Adjust the avatar, then tap Save picture.", 2500)
-                    if (auto) main.postDelayed(::clipButton, 6000) } }
+                runOnUiThread { if (photo === p) stage.showStill(p.view) { if (photo === p) { work(false); lastNote = "photo ${f.w} × ${f.h}"; say("Adjust the avatar, then tap Save picture.", 2500)
+                    if (auto) main.postDelayed(::clipButton, 6000) } } }
             } catch (e: Throwable) { runOnUiThread { if (photo === p) { lastNote = "photo failed, $e"; closeClip(); say("Could not use this picture: ${e.message}.", 6000) } } }
         }
     }
