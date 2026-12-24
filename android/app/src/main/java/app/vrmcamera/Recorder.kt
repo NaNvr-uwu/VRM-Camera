@@ -219,10 +219,21 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
         try { if (writing) muxer.stop() } catch (e: Throwable) { ok = false; problem = problem ?: e.message }
         for (c in arrayOf<() -> Unit>({ muxer.release() }, { file.close() }, { mic?.stop() }, { mic?.release() }, { audio?.stop() }, { audio?.release() }, { video.stop() }, { video.release() }, { surface?.release() })) try { c() } catch (_: Throwable) {}
         val r = context.contentResolver
-        if (ok) r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) else r.delete(uri, null, null)
+        if (ok) { if (!publish(r, uri)) problem = problem ?: "it may only show up in your gallery app" } else r.delete(uri, null, null)
         done(this, if (ok) uri else null, problem)
     }
     companion object { private const val RATE = 48_000; @Volatile var testNoEnd = false }
+}
+
+/**
+ * Makes a finished video visible in the gallery. Android still looks at the file for a moment after it was closed;
+ * announcing it during that moment can make the entry disappear, so this waits first and then checks.
+ */
+fun publish(r: android.content.ContentResolver, uri: Uri): Boolean {
+    Thread.sleep(500)
+    r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+    repeat(4) { try { r.openFileDescriptor(uri, "r")?.use { return true } } catch (_: Exception) {}; Thread.sleep(250) }
+    return false
 }
 
 /** Listens without recording, so the live picture can use the voice too. Nothing is saved. */

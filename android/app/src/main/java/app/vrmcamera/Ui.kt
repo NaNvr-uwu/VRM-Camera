@@ -137,6 +137,12 @@ class VideosButton(c: Context) : View(c) {
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
 }
 
+/** A picture with round corners. */
+class RoundImage(c: Context, private val r: Float) : android.widget.ImageView(c) {
+    private val p = Path()
+    override fun onDraw(c: Canvas) { p.reset(); p.addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), r, r, Path.Direction.CW); c.clipPath(p); super.onDraw(c) }
+}
+
 /** The on and off sign at the end of a settings row. */
 @SuppressLint("ViewConstructor")
 class Knob(c: Context, private val on: Boolean) : View(c) {

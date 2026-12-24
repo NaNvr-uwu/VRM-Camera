@@ -364,6 +364,7 @@ class MainActivity : ComponentActivity() {
         val found = ArrayList<Film>(); val m = android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
         try { contentResolver.query(m, arrayOf("_id", "duration"), "relative_path LIKE ? AND is_pending = 0", arrayOf("DCIM/AvatarCamera%"), "date_added DESC, _id DESC")?.use { c -> while (c.moveToNext()) found += Film(android.content.ContentUris.withAppendedId(m, c.getLong(0)), c.getLong(1)) } } catch (_: Exception) {}
         val first = found.firstOrNull()?.let { thumb(it, dp(80)) }
+        if (auto) android.util.Log.i("VIDEOS", "${found.size} in the list")
         runOnUiThread { films = found; videosButton.show(first, found.firstOrNull()?.let { time((it.ms + 500) / 1000) } ?: ""); then() } } }
     private fun closePage() { player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
     private fun header(title: String, first: View?) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(8), dp(6), dp(8)); if (first != null) addView(first, LinearLayout.LayoutParams(-2, dp(44)))
@@ -376,8 +377,8 @@ class MainActivity : ComponentActivity() {
             adapter = object : android.widget.BaseAdapter() {
                 override fun getCount() = list.size; override fun getItem(i: Int) = list[i]; override fun getItemId(i: Int) = i.toLong()
                 override fun getView(i: Int, old: View?, g: android.view.ViewGroup): View {
-                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); clipToOutline = true; addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.post { v.invalidateOutline() } }; outlineProvider = Style.round(dp(13).toFloat())
-                        addView(android.widget.ImageView(context).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
+                    val v = old as? FrameLayout ?: FrameLayout(context).apply { background = Style.box(Color.rgb(74, 52, 62), dp(14).toFloat()); 
+                        addView(RoundImage(context, dp(14).toFloat()).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1)); addView(label("", 13f, 600).shadowed(), FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8), dp(6)) }) }
                     v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (g.width - dp(44)) / 3 * 16 / 9); val f = list[i]; val p = v.getChildAt(0) as android.widget.ImageView
                     v.contentDescription = "Video ${i + 1}, ${time((f.ms + 500) / 1000)}"; (v.getChildAt(1) as TextView).text = time((f.ms + 500) / 1000)
                     if (p.tag != f.uri) { p.tag = f.uri; p.setImageDrawable(null); thumbs.execute { val b = thumb(f, dp(120)); runOnUiThread { if (p.tag == f.uri) p.setImageBitmap(b) } } }

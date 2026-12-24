@@ -24,6 +24,7 @@ F=$(adb shell ls /sdcard/DCIM/AvatarCamera | tr -d '\r' | grep clip | tail -1); 
 adb() { [ "$1" = exec-out ] && cat /tmp/v.png || command adb "$@"; }; shot H; unset -f adb
 # every panel of the new screen, and the list of videos
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true --ez tour true --ei wait 3; sleep 16; shot I; sleep 8; shot J; sleep 8; shot K; sleep 8; shot L; sleep 9; shot M; sleep 9; shot N
+echo "LIST $(adb logcat -d -s VIDEOS | tail -1), files: $(adb shell ls /sdcard/DCIM/AvatarCamera | wc -l)"
 # real touches: drag a slider, type a number, pull the panel down
 adb shell am force-stop $A; adb shell am start -W -n $A/.MainActivity --ez demo true; sleep 12
 at() { adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /sdcard/u.xml | python3 -c "

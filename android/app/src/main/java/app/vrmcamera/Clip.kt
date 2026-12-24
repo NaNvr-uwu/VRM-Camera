@@ -208,7 +208,7 @@ class Clip(private val context: Context, private val source: Uri) {
             put(MediaStore.Video.Media.DISPLAY_NAME, "Avatar_clip_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"); put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/AvatarCamera"); put(MediaStore.Video.Media.IS_PENDING, 1) }) ?: throw IllegalStateException("the gallery did not accept a new video")
         var ok = false
-        try { r.openFileDescriptor(uri, "rw")!!.use { write(it, avatar, soft, hideLost, progress) }; r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null); ok = true }
+        try { r.openFileDescriptor(uri, "rw")!!.use { write(it, avatar, soft, hideLost, progress) }; if (!publish(r, uri)) android.util.Log.w("AVATAR", "clip entry unreadable"); ok = true }
         finally { if (!ok) r.delete(uri, null, null) }
         note = note.substringBefore(", making") + ", making ${"%.1f".format(Locale.US, (SystemClock.elapsedRealtime() - began) / 1000f)} s$soundNote"
         return uri
