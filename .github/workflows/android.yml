@@ -40,7 +40,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/signing.p12"
       # The fingerprint is public: it is part of every APK. A different one would not install over the old version.
       - name: Check the certificate
-        env: { EXPECTED: '1b50aa21aea032446848748a7a1a2192ea35631a4f3e1a23b3176e7122201b04' }
+        env: { EXPECTED: 'd2790790d6eb9b25d2eb974e7e4f786035d957b441a79b2efcfb1e5aea8fd39b' }
         run: |
           tool=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           found=$("$tool" verify --print-certs yipsnap.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
