@@ -75,6 +75,7 @@ class Painter {
             G.glUniformMatrix4fv(G.glGetUniformLocation(headP, "view"), 1, false, M4.perspective(FOV, w / h.toFloat(), 1f, 1000f), 0)
             G.glUniform3fv(G.glGetUniformLocation(headP, "uTint"), 1, look.tint, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uSun"), 1, look.sun, 0)
             G.glUniform1f(G.glGetUniformLocation(headP, "uColour"), look.colour); G.glUniform1f(G.glGetUniformLocation(headP, "uShade"), look.shade)
+            G.glUniform1f(G.glGetUniformLocation(headP, "uDynamic"), look.dynamic); G.glUniform3fv(G.glGetUniformLocation(headP, "uShine"), 4, look.shine, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uGlow"), 3, look.glow, 0)
             G.glUniform1i(G.glGetUniformLocation(headP, "map"), 0); G.glActiveTexture(G.GL_TEXTURE0)
             for (m in meshes) {
                 // Surfaces made to be seen from one side only have hidden insides that would show through, such as behind the eyelids.

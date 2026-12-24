@@ -24,6 +24,7 @@ NAMES = {
     11: 'Put the avatar on a photo from the phone',
     12: 'Select several items in the gallery, share and delete them',
     13: 'Focus, exposure and colours of the camera',
+    14: 'Dynamic lighting gives the avatar the light of the room',
 }
 say = functools.partial(print, flush=True)
 
@@ -705,6 +706,45 @@ def test13():
     tap('File', home)
     need(look('Camera tools', wait_for('Open a file', 'Camera tools'))['enabled'] == 'false', 'the camera tools can still be opened in File', 'the camera tools are switched off in File')
     return 'lock, sun and sliders work, in the live picture and in a taken one'
+
+
+def test14():
+    """Puts the avatar on a photo with a pink lamp on the left and a blue one on the right, first without and then with dynamic lighting. Checks that the switch works and that the avatar turns pink on the left and blue on the right."""
+    import numpy as np
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/lamps.jpg', 'lamps'], check=True, timeout=120)
+    adb('push', '/tmp/lamps.jpg', f'{FILES}/photo.jpg')
+    heads = []
+
+    def colours(name):
+        """Red minus blue on the left and on the right of the avatar's head."""
+        before = saved('.jpg')
+        start(auto=True, photo=True)
+        p = saved_picture(before)
+        keep(p, name)
+        k = p.width / 1800
+        side = lambda x: np.asarray(p.crop([int(v * k) for v in (x, 1000, x + 140, 1250)]), float).mean((0, 1))
+        l, r = side(620), side(940)
+        say(f'Left {l.round()}, right {r.round()}')
+        heads.append(p.crop([int(v * k) for v in (400, 600, 1300, 1700)]).resize((450, 550)))
+        return (l[0] - l[2]) - (r[0] - r[2])
+    doing('saving the photo without dynamic lighting')
+    off = colours('14a-off')
+    doing('switching dynamic lighting on')
+    start(demo=True)
+    home = ready()
+    tap('Light', home)
+    nodes = wait_for('Dynamic lighting, off', 'Match room', 'Close')
+    tap('Dynamic lighting, off', nodes)
+    nodes = wait_for('Dynamic lighting, on', 'Close')
+    picture('14b-switched-on')
+    tap('Close', nodes)
+    doing('saving the same photo with dynamic lighting')
+    on = colours('14c-on')
+    say(f'Difference between left and right: {off:.0f} without, {on:.0f} with dynamic lighting')
+    from PIL import Image
+    both = Image.new('RGB', (900, 550)); both.paste(heads[0], (0, 0)); both.paste(heads[1], (450, 0)); keep(both, '14d-off-and-on')
+    need(on > off + 40, f'the avatar hardly took on the light of the lamps ({off:.0f} without, {on:.0f} with)', 'the avatar is pink on the left and blue on the right')
+    return f'colour difference between the sides: {off:.0f} without, {on:.0f} with'
 
 
 # ---------- running and reporting ----------
