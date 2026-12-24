@@ -774,7 +774,7 @@ def test15():
     need(shows_test_head(picture('15b-afterwards')), 'the avatar is not back after the heat test', 'the avatar is back')
     now_shown = re.search(r'(\d+) shown', log('AVATAR'))
     need(now_shown and int(now_shown[1]) > 0, 'the live picture stands still after the heat test', 'the live picture runs')
-    home = wait_for('Settings', 'Record')
+    home = wait_for('Settings', 'Your gallery')
     tap('Settings', home); tap('More', wait_for('More', 'Close')); wait_for('Heat test', 'Copy results'); picture('15c-where-it-is')
     return 'all 13 parts measured, test recording deleted, normal picture back'
 
