@@ -1,4 +1,5 @@
 name: Build native speed test
+run-name: Speed test app (separate from YipSnap)
 on:
   push:
     branches: [main]
