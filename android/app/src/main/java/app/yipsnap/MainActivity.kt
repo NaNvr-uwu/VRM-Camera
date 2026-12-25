@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
     // Which avatar gets the new file is remembered on disk, because Android may close the app while files are being browsed.
     private val pickNew = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val id = prefs.getString("swap", null); prefs.edit().remove("swap").apply(); if (uri != null && id != null) replace(id, uri) }
 
+    private val pickSkin = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = prefs.getString("skinfor", null)?.split("\t"); prefs.edit().remove("skinfor").apply(); if (uri != null && to != null && to.size == 2) loadSkin(to[0], to[1], uri) }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -100,6 +102,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)
+        if (intent.getBooleanExtra("skin", false)) main.postDelayed({ val id = active; files.execute { newSkin(id, "", File(getExternalFilesDir(null), "skin.png").readBytes(), "Sky body") } }, 6000)
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         if (intent.getBooleanExtra("photo", false)) main.postDelayed({ openPhoto(Uri.fromFile(File(getExternalFilesDir(null), "photo.jpg"))) }, 5000)
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
@@ -174,6 +177,7 @@ class MainActivity : ComponentActivity() {
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
         "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
+        "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList()),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
     private val tabs = HashMap<String, String>()
@@ -295,7 +299,7 @@ class MainActivity : ComponentActivity() {
         recordButton.visibility = if (coaching || two) View.INVISIBLE else View.VISIBLE
         recordButton.mode = mode; recordButton.running = rec || count > 0; recordButton.isEnabled = !starting && !saving && !snapping; recordButton.contentDescription = if (count > 0) "Cancel" else if (rec) "Stop" else listOf("Record", "Take a picture", "Open a file")[mode]
         tabRow.removeAllViews()
-        for ((k, d, name) in listOf(Triple("fit", Icon.FIT, "Fit"), Triple("face", Icon.FACE, "Face"), Triple("light", Icon.LIGHT, "Light"), Triple("timer", Icon.TIMER, "Timer"), Triple("set", Icon.SET, "Settings"))) {
+        for ((k, d, name) in listOf(Triple("fit", Icon.FIT, "Fit"), Triple("face", Icon.FACE, "Face"), Triple("light", Icon.LIGHT, "Light"), Triple("style", Icon.STYLE, "Style"), Triple("timer", Icon.TIMER, "Timer"), Triple("set", Icon.SET, "Settings"))) {
             val on = opened == k; val wait = prefs.getInt("wait", 3)
             val pic = FrameLayout(this).apply { addView(android.widget.ImageView(context).apply { setImageDrawable(Icon(d, dp(28))) }, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
                 if (k == "timer" && wait > 0) addView(label("$wait", 12f, 700).apply { setTextColor(Style.strong); gravity = Gravity.CENTER; background = Style.box(-1, dp(9).toFloat()); setPadding(dp(5), 0, dp(5), 0) }, FrameLayout.LayoutParams(-2, dp(18), Gravity.BOTTOM or Gravity.END)) }
@@ -336,7 +340,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(k: String) {
         if (k == opened) return
-        val before = opened; opened = k; sheet.scroll = null
+        val before = opened; opened = k; choosing = false; sheet.scroll = null
         currentFocus?.let { it.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0) }
         sheet.animate().cancel()
         if (k.isEmpty()) { stage.cover = 0; sheet.visibility = View.GONE; sheet.translationY = 0f }
@@ -345,7 +349,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> leaveClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); choosing -> { choosing = false; fill() }; opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> leaveClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -359,10 +363,11 @@ class MainActivity : ComponentActivity() {
         if (opened.isEmpty() || !::sheet.isInitialized) return
         rebuilding = true; sheet.removeAllViews(); rebuilding = false; sheet.background = Style.box(Style.glass, dp(24).toFloat(), Color.argb(45, 255, 255, 255), dp(1)).let { (it as android.graphics.drawable.RippleDrawable).getDrawable(0) }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val place = opened + (tabs[opened] ?: panels[opened]?.keys?.first() ?: ""); val scroll = Roll(this, place, sheet.scroll?.spotFor(place) ?: 0).apply { addView(body) }; sheet.scroll = scroll; sheet.faint = false
+        val place = opened + (tabs[opened] ?: panels[opened]?.keys?.first() ?: "") + (if (choosing) " pieces" else ""); val scroll = Roll(this, place, sheet.scroll?.spotFor(place) ?: 0).apply { addView(body) }; sheet.scroll = scroll; sheet.faint = false
         var foot = "" // stays below the list, however far it is scrolled
         fun close() = head.addView(iconButton(Icon.CLOSE, "Close") { open("") }, dp(40), dp(44))
         if (opened == "av") { head.addView(label("Avatars", 18f, 600).shadowed(), LinearLayout.LayoutParams(0, -2, 1f)); close(); avatarGrid(body); foot = "Hold an avatar to replace, copy, rename or remove" }
+        else if (choosing) { head.addView(iconButton(Icon.BACK, "Back to accessories") { choosing = false; fill() }, dp(40), dp(44)); head.addView(label("Pieces of ${activeName()}", 18f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)); close(); options("Pieces", body); foot = "Pieces not chosen stay as they are." }
         else {
             val kinds = panels.getValue(opened); val tab = tabs.getOrPut(opened) { kinds.keys.first() }; val keys = kinds.getValue(tab)
             val names = LinearLayout(this)
@@ -372,9 +377,9 @@ class MainActivity : ComponentActivity() {
             if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; keep(s); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
             if (opened == "cam") foot = if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp."
-            if (opened == "set" || opened == "cam") options(tab, body)
+            if (opened == "set" || opened == "cam" || opened == "style") options(tab, body)
             for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (trial != null) "Only for this ${fileKind()}" else "Saved for ${a.name}" }
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (tab == "Looks") "Hold a look to rename or remove it." else if (trial != null) "Only for this ${fileKind()}" else if (tab == "Skins" && closet().skins.isNotEmpty()) "Hold a skin to rename or remove it." else "Saved for ${a.name}" }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         if (foot.isNotEmpty()) sheet.addView(label(foot, 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), dp(3), dp(6), 0) }, LinearLayout.LayoutParams(-1, -2))
@@ -457,6 +462,20 @@ class MainActivity : ComponentActivity() {
                 }
                 toggle("Lock focus and exposure", "Nothing shifts while you record", camera.locked) { ring.forget(); if (camera.locked) camera.letGo() else camera.freeze() }
             }
+            "Looks", "Accessories", "Skins", "Pieces" -> {
+                val a = head; val c = closet(); val now = worn()
+                if (a == null || !stage.avatarOn) body.addView(label(if (active.isNotEmpty() && a == null) "One moment, the avatar is still loading…" else "Choose an avatar first. Every avatar has its own style.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+                else when (tab) {
+                    "Looks" -> { grid(body, c.looks.map { l -> Item(l.name, shot(active, l.worn), Icon.FACE, l.worn == now, { lookMenu(l) }) { put(l.worn) } } + Item("Save this", null, Icon.PLUS, false, null) { saveLook() }); shoot(active, c.looks.map { it.worn }) }
+                    "Skins" -> { grid(body, listOf(Item("Original", shot(active, Worn()), Icon.FACE, now.skin.isEmpty(), null) { put(now.copy(skin = "")) }) + c.skins.map { s -> Item(s.name, shot(active, Worn(s.id)), Icon.FACE, s.id == now.skin, { skinMenu(s) }) { put(now.copy(skin = s.id)) } } + Item("Add", null, Icon.PLUS, false, null) { addSkin("") }); shoot(active, c.skins.map { Worn(it.id) }) }
+                    "Accessories" -> {
+                        for (p in offered(a)) toggle(plain(p), "", p !in now.off) { put(now.copy(off = if (p in now.off) now.off - p else now.off + p)) }
+                        if (a.pieces.size > 1) row("Choose pieces", "What this list offers for ${activeName()}", label("${offered(a).size} of ${a.pieces.size}", 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { choosing = true; fill() }
+                        else body.addView(label("This avatar's file is all one piece, so there is nothing to take off.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+                    }
+                    else -> { val on = offered(a); for (p in a.pieces) toggle(plain(p), "$p in the file" + if (p in now.off) ", switched off" else "", p in on) { c.chosen = if (p in on) on.toSet() - p else on.toSet() + p; keepCloset(active) } }
+                }
+            }
             "Live" -> toggle("Live voice shapes", "Uses the microphone while you are not recording", prefs.getBoolean("ear", false)) { toggleEar() }
             "More" -> {
                 toggle("Show debug info", "Small numbers at the top of the picture", prefs.getBoolean("debug", false)) { prefs.edit().putBoolean("debug", !prefs.getBoolean("debug", false)).apply() }
@@ -484,20 +503,24 @@ class MainActivity : ComponentActivity() {
     private fun drawAvatars() {
         val a = avatars.find { it.id == active }; val on = stage.avatarOn && a != null
         for ((button, name) in listOf(avatarButton to avatarName, fileAvatar to fileAvatarName)) {
-            button.face = if (on) faces[active] else null; button.icon = Icon(if (a == null) Icon.PLUS else Icon.CLOSE, 0); button.invalidate()
+            button.face = if (on) shot(active, worn()) ?: faces[active] else null; button.icon = Icon(if (a == null) Icon.PLUS else Icon.CLOSE, 0); button.invalidate()
             name.text = if (a == null) "Add avatar" else if (on) a.name else "No avatar"; button.contentDescription = if (a == null) "Add avatar" else "Avatar: ${name.text}. Change"
         }
-        if (opened == "av") fill()
+        if (opened == "av" || opened == "style") fill()
     }
     private fun avatarGrid(body: LinearLayout) {
-        class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
-        val list = avatars.map { a -> Item(a.name, faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
-            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { browse { pick.launch(arrayOf("*/*")) } }
+        grid(body, avatars.map { a -> Item(a.name, shot(a.id, worn(a.id)) ?: faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
+            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { browse { pick.launch(arrayOf("*/*")) } })
+        files.execute { avatars.toList().forEach { preview(it.id, null) } }
+        for (a in avatars) shoot(a.id, listOf(worn(a.id)))
+    }
+    private class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
+    /** Round pictures with their names, four in a row. */
+    private fun grid(body: LinearLayout, list: List<Item>) {
         for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) { val it = four.getOrNull(i)
             addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
                 addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
                 addView(label(it.name, 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) }, LinearLayout.LayoutParams(0, -2, 1f)) } })
-        files.execute { avatars.toList().forEach { preview(it.id, null) } }
     }
 
     // ---------- your gallery ----------
@@ -764,7 +787,7 @@ class MainActivity : ComponentActivity() {
         snapping = true; paint(); flash.alpha = .9f; flash.animate().alpha(0f).setDuration(350).start(); stage.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         val live = CompletableFuture<Frame?>(); val large = CompletableFuture<Frame?>()
         stage.grab { live.complete(it) }; camera.shoot { large.complete(it) }
-        val id = active; val on = stage.avatarOn; val hide = stage.hideLost
+        val id = active; val on = stage.avatarOn; val hide = stage.hideLost; val wear = wear(id)
         clips.execute {
             var free = false
             fun release() { if (!free) { free = true; runOnUiThread { snapping = false; paint() } } }
@@ -774,7 +797,7 @@ class MainActivity : ComponentActivity() {
                 if (still != null) { photos.study(still); if (demo && still.head == null) { still.head = quick?.head; still.raw = quick?.raw } }
                 val f = (if (still?.head == null && quick?.head != null) quick else still ?: quick) ?: throw IllegalStateException("the camera gave no picture")
                 if (f.head == null && hide) { release(); runOnUiThread { say("No face found, so no picture was taken.", 3000) }; return@execute }
-                val uri = photos.make(f, if (id.isEmpty()) null else photos.avatar(headFile(id)), on, "YipSnap_", graded = true); release()
+                val uri = photos.make(f, if (id.isEmpty()) null else photos.avatar(headFile(id)).also { it.wear = wear }, on, "YipSnap_", graded = true); release()
                 val listed = publish(contentResolver, uri)
                 runOnUiThread { lastNote = "picture ${photos.note}, ${if (f === still) "large" else "live"}"; showGallery(); if (!editing) say(if (listed) "Saved to your gallery." else "Saved, but it may only show up in your phone's own gallery.", 2000) }
             } catch (e: Throwable) { release(); runOnUiThread { lastNote = "picture failed, $e"; say("The picture could not be saved: ${e.message}. Please tap Settings, More, Copy results.", 6000) } }
@@ -828,7 +851,7 @@ class MainActivity : ComponentActivity() {
     private var working = false
     private val clips = Executors.newSingleThreadExecutor()
     private fun work(on: Boolean) {
-        working = on; if (on) { open(""); say(""); circle.face = heads[active] }; cancel.isEnabled = true; cancel.visibility = View.VISIBLE; paint()
+        working = on; if (on) { open(""); say(""); circle.face = wholes[shotKey(active, worn())] ?: heads[active] }; cancel.isEnabled = true; cancel.visibility = View.VISIBLE; paint()
     }
     /** What the progress screen says. Without a part from 0 to 1 the ring just turns. */
     private fun step(n: Int, what: String, part: Float = -1f, left: String = "") {
@@ -864,11 +887,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun photoButton(p: Photo) {
         if (working) { if (cancel.isEnabled) { closeClip(); say("Cancelled.", 1500) }; return }
-        val f = p.full ?: return; val id = active
+        val f = p.full ?: return; val id = active; val wear = wear(id)
         work(true); cancel.isEnabled = false; cancel.visibility = View.INVISIBLE; step(2, "Saving your picture")
         clips.execute {
             try {
-                val uri = photos.make(f, photos.avatar(headFile(id)), true, "YipSnap_photo_"); val listed = publish(contentResolver, uri)
+                val uri = photos.make(f, photos.avatar(headFile(id)).also { it.wear = wear }, true, "YipSnap_photo_"); val listed = publish(contentResolver, uri)
                 runOnUiThread { showGallery(); lastNote = "photo saved ${photos.note}"; if (photo === p) savedClip(if (listed) "Saved to your gallery." else "Saved, but it may only show up in your phone's own gallery.") }
             } catch (e: Throwable) { runOnUiThread { lastNote = "photo failed, $e"; work(false); say("The picture could not be saved: ${e.message}. Please tap Settings, More, Copy results.", 7000) } }
         }
@@ -879,10 +902,10 @@ class MainActivity : ComponentActivity() {
         photo?.let { photoButton(it); return }
         val c = clip ?: return
         if (working) { c.cancel = true; cancel.isEnabled = false; rest.text = "Cancelling…"; return }
-        c.cancel = false; work(true); step(2, "Adding your avatar", 0f); val began = SystemClock.elapsedRealtime(); val id = active
+        c.cancel = false; work(true); step(2, "Adding your avatar", 0f); val began = SystemClock.elapsedRealtime(); val id = active; val wear = wear(id)
         clips.execute {
             try {
-                c.make(Avatar(headFile(id).readBytes()), prefs.getBoolean("soft", false), stage.hideLost) { f -> runOnUiThread { if (!c.cancel) step(2, "Adding your avatar", f, left(began, f)) } }
+                c.make(Avatar(headFile(id).readBytes()).also { it.wear = wear }, prefs.getBoolean("soft", false), stage.hideLost) { f -> runOnUiThread { if (!c.cancel) step(2, "Adding your avatar", f, left(began, f)) } }
                 runOnUiThread { showGallery(); lastNote = "clip ${c.note}"; if (clip === c) savedClip("Saved to your gallery.") }
             } catch (e: Throwable) { runOnUiThread { if (e !is Cancelled) lastNote = "clip failed, $e, ${c.note}"; work(false); say(if (e is Cancelled) "Cancelled." else "The video could not be made: ${e.message}. Please tap Settings, More, Copy results.", if (e is Cancelled) 1500 else 7000) } }
         }
@@ -892,19 +915,19 @@ class MainActivity : ComponentActivity() {
 
     /** Back to the camera without saving. What was changed for this file goes, and the user hears about it. */
     private fun leaveClip() { val lost = adjusted().isNotEmpty(); closeClip(); if (lost) say("Not saved. Your adjustments were dropped.", 2500) }
-    /** The file is saved: closes the preview and, if sliders were moved, asks whether the avatar should keep them. */
+    /** The file is saved: closes the preview and, if sliders or the style were changed, asks whether the avatar should keep them. */
     private fun savedClip(note: String) { val moved = adjusted(); val kind = fileKind(); closeClip(); say(note, 2500); if (moved.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(active, moved, kind) }
     /** Asks for one avatar after the other, because a paused video can show several. */
-    private fun askKeep(asks: List<Pair<String, List<Pair<Slider, Float>>>>) { if (asks.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(asks[0].first, asks[0].second, "video") { askKeep(asks.drop(1)) } }
-    private fun wantKeep(id: String, moved: List<Pair<Slider, Float>>, kind: String, then: () -> Unit = {}) {
+    private fun askKeep(asks: List<Pair<String, List<Change>>>) { if (asks.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(asks[0].first, asks[0].second, "video") { askKeep(asks.drop(1)) } }
+    private fun wantKeep(id: String, moved: List<Change>, kind: String, then: () -> Unit = {}) {
         val name = avatars.find { it.id == id }?.name ?: return then()
-        val names = moved.map { it.first.name }.let { if (it.size > 3) it.take(2) + "${it.size - 2} more" else it }
+        val names = moved.map { it.name }.let { if (it.size > 3) it.take(2) + "${it.size - 2} more" else it }
         val what = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
         val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); d.setCanceledOnTouchOutside(false); d.setOnDismissListener { then() }
         d.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(22), dp(22), dp(22))
             background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(61, 44, 52)); cornerRadius = dp(26).toFloat() }
             addView(label("${kind.replaceFirstChar { it.uppercase() }} saved", 21f, 700)); addView(label("Keep your adjustments for $name? You changed $what.", 15f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(20) })
-            addView(pill("Keep for $name", true) { d.dismiss(); prefs.edit().apply { for ((s, v) in moved) putFloat(key(s, id), v) }.apply(); if (id == active) readSliders(); say("Kept for $name.", 1800) }.apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, dp(50)))
+            addView(pill("Keep for $name", true) { d.dismiss(); prefs.edit().apply { for (c in moved) c.keep(this) }.apply(); if (id == active) readSliders(); say("Kept for $name.", 1800) }.apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, dp(50)))
             addView(pill("Only this $kind") { d.dismiss() }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(10) }) })
         d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); d.show()
         d.window?.setLayout(minOf(dp(340), resources.displayMetrics.widthPixels - dp(48)), -2)
@@ -923,17 +946,20 @@ class MainActivity : ComponentActivity() {
     }
     private fun keepList() = prefs.edit().putString("avatars", avatars.joinToString("\n") { it.id + "\t" + it.name }).putString("active", active).apply()
     /** What the sliders were moved to while a file is open or since a recording was paused, under the names they are saved with. It counts only for that file or video, unless the user keeps it after saving. Null otherwise. */
-    private var trial: HashMap<String, Float>? = null
+    private var trial: HashMap<String, Float>? = null; set(v) { field = v; tried.clear() }
+    private val tried = HashMap<String, Worn>() // the same for what each avatar has on
+    /** Something changed for one file or video, and how to keep it for the avatar. */
+    private class Change(val name: String, val keep: SharedPreferences.Editor.() -> Unit)
     private fun stored(s: Slider, id: String = active) = prefs.getFloat(key(s, id), s.normal).coerceIn(s.from, s.to)
     /** Remembers where a slider is now. */
     private fun keep(s: Slider) { val t = trial; if (t != null && s.key !in Settings.shared) t[key(s)] = Settings[s.key] else prefs.edit().putFloat(key(s), Settings[s.key]).apply() }
-    /** The sliders of an avatar, normally the one in use, that differ from what is saved for it. */
-    private fun adjusted(id: String = active): List<Pair<Slider, Float>> { val t = trial ?: return emptyList(); return Settings.groups.flatMap { it.second }.mapNotNull { s -> t[key(s, id)]?.takeIf { s.key !in Settings.shared && kotlin.math.abs(it - stored(s, id)) > s.step / 4 }?.let { s to it } } }
-    private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = trial?.get(key(s)) ?: stored(s); fill() }
+    /** The sliders and the style of an avatar, normally the one in use, where they differ from what is saved for it. */
+    private fun adjusted(id: String = active): List<Change> { val t = trial ?: return emptyList(); return listOfNotNull(tried[id]?.takeIf { it != savedWorn(id) }?.let { w -> Change("Style") { putString("worn-$id", w.json().toString()) } }) + Settings.groups.flatMap { it.second }.mapNotNull { s -> t[key(s, id)]?.takeIf { s.key !in Settings.shared && kotlin.math.abs(it - stored(s, id)) > s.step / 4 }?.let { v -> Change(s.name) { putFloat(key(s, id), v) } } } }
+    private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = trial?.get(key(s)) ?: stored(s); dress(); fill() }
     private fun activeName() = avatars.find { it.id == active }?.name ?: "none"
 
     private var changing = false // another avatar is being loaded
-    private fun use(id: String, a: Avatar?) { changing = false; active = id; keepList(); readSliders(); stage.setAvatar(a); drawAvatars() }
+    private fun use(id: String, a: Avatar?) { changing = false; active = id; head = a; keepList(); readSliders(); stage.setAvatar(a); drawAvatars() }
     private fun switchTo(id: String) {
         say("Changing avatar…", 20_000); show(true); changing = true
         files.execute {
@@ -952,9 +978,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     /** The bytes and a name for a chosen file. Runs on the file thread. */
-    private fun read(uri: Uri): Pair<ByteArray, String> {
+    private fun read(uri: Uri, tip: String = ". Use the small head file, not the full avatar"): Pair<ByteArray, String> {
         val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
-        require(size < 60_000_000) { "that file is ${size / 1_000_000} MB. Use the small head file, not the full avatar" }
+        require(size < 60_000_000) { "that file is ${size / 1_000_000} MB$tip" }
         val shown = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Avatar"
         val name = shown.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
         return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to name
@@ -972,7 +998,7 @@ class MainActivity : ComponentActivity() {
         if (avatars.toList().none { it.id == id }) return
         val a = Avatar(b); val fresh = File(headFile(id).path + ".new") // the old file goes only after the new one is complete
         fresh.writeBytes(b); check(fresh.renameTo(headFile(id))) { "no space to save it" }
-        faceFile(id).delete(); faces.remove(id); preview(id, a)
+        faceFile(id).delete(); faces.remove(id); forgetShots(id); preview(id, a)
         runOnUiThread { val s = avatars.find { it.id == id } ?: return@runOnUiThread; if (id == active) use(id, a) else drawAvatars(); say("${s.name} has its new file. The settings stayed.", 2500) }
     }
     private fun loadSaved() {
@@ -1004,19 +1030,113 @@ class MainActivity : ComponentActivity() {
         if (to.id == active) readSliders()
         say("${to.name} now has the settings of ${from.name}.", 2500)
     }
-    private fun rename(a: Saved) {
-        val box = android.widget.EditText(this).apply { setText(a.name); setSingleLine(); selectAll(); contentDescription = "New name" }
-        android.app.AlertDialog.Builder(this).setTitle("Rename avatar").setView(box).setNegativeButton("Cancel", null)
-            .setPositiveButton("Rename") { _, _ -> val n = box.text.toString().replace(Regex("[\\t\\n]"), " ").trim().take(24); if (n.isNotEmpty()) { a.name = n; keepList(); drawAvatars() } }.show()
+    private fun rename(a: Saved) = askName("Rename avatar", a.name) { a.name = it; keepList(); drawAvatars() }
+    private fun askName(title: String, old: String, then: (String) -> Unit) {
+        val box = android.widget.EditText(this).apply { setText(old); setSingleLine(); selectAll(); contentDescription = "New name" }
+        android.app.AlertDialog.Builder(this).setTitle(title).setView(box).setNegativeButton("Cancel", null)
+            .setPositiveButton("Rename") { _, _ -> val n = box.text.toString().replace(Regex("[\\t\\n]"), " ").trim().take(24); if (n.isNotEmpty()) then(n) }.show()
     }
     private fun remove(a: Saved) {
-        android.app.AlertDialog.Builder(this).setTitle("Remove ${a.name}?").setMessage("This deletes its head file and settings from the app. The file you loaded it from stays where it is.").setNegativeButton("Cancel", null)
+        android.app.AlertDialog.Builder(this).setTitle("Remove ${a.name}?").setMessage("This deletes its head file, settings, skins and looks from the app. The file you loaded it from stays where it is.").setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
-                avatars.remove(a); faces.remove(a.id); heads.remove(a.id); files.execute { headFile(a.id).delete(); faceFile(a.id).delete() }
-                prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) remove(key(s, a.id)) }.apply()
+                avatars.remove(a); faces.remove(a.id); heads.remove(a.id); closets.remove(a.id); files.execute { forgetShots(a.id); headFile(a.id).delete(); File(filesDir, "avatars").listFiles()?.filter { it.name.startsWith("${a.id}-") }?.forEach { it.delete() } }
+                prefs.edit().apply { for ((_, g) in Settings.groups) for (s in g) if (s.key !in Settings.shared) remove(key(s, a.id)); remove("wardrobe-${a.id}"); remove("worn-${a.id}") }.apply()
                 if (a.id != active) { keepList(); drawAvatars(); return@setPositiveButton }
                 val next = avatars.firstOrNull(); if (next != null) switchTo(next.id) else use("", null)
             }.show()
+    }
+
+    // ---------- style: what an avatar has on ----------
+    private var head: Avatar? = null // the one in use, once it is loaded
+    private var choosing = false // the list of pieces is open
+    private val closets = HashMap<String, Wardrobe>()
+    private fun closet(id: String = active) = closets.getOrPut(id) { Wardrobe(prefs.getString("wardrobe-$id", null)) }
+    private fun keepCloset(id: String) = prefs.edit().putString("wardrobe-$id", closet(id).text()).apply()
+    private fun savedWorn(id: String) = Worn.of(prefs.getString("worn-$id", null))
+    private fun worn(id: String = active) = tried[id] ?: savedWorn(id)
+    /** The same with the picture files looked up, for drawing. */
+    private fun wear(id: String, w: Worn = worn(id)) = Wear(w.off, closet(id).skins.find { it.id == w.skin }?.pictures?.mapValues { File(File(filesDir, "avatars"), it.value).path } ?: emptyMap())
+    /** Puts something on the avatar in use. Like the sliders, it counts only for the open file or paused video until the user keeps it. */
+    private fun put(w: Worn) { if (trial != null) tried[active] = w else prefs.edit().putString("worn-$active", w.json().toString()).apply(); dress(); drawAvatars() }
+    private fun dress() {
+        val a = head ?: return
+        a.wear = wear(active); stage.requestRender()
+        main.removeCallbacks(redraw); main.postDelayed(redraw, 1500)
+    }
+    private fun offered(a: Avatar) = (closet().chosen ?: a.extras().toSet()).let { c -> a.pieces.filter { it in c } }
+    private fun plain(piece: String) = piece.replace('_', ' ').trim().ifEmpty { piece }
+    private fun saveLook() {
+        val c = closet(); val now = worn()
+        c.looks.find { it.worn == now }?.let { say("Already saved as ${it.name}", 1800); return }
+        val n = c.freeName(c.skinName(now.skin)); c.looks += SavedLook(n, now); keepCloset(active); fill(); say("Look saved as $n", 1800)
+    }
+    private fun choices(title: String, vararg list: Pair<String, () -> Unit>?) { val l = list.filterNotNull(); android.app.AlertDialog.Builder(this).setTitle(title).setItems(l.map { it.first }.toTypedArray()) { _, i -> l[i].second() }.show() }
+    private fun lookMenu(l: SavedLook) { val id = active; choices(l.name, "Rename" to { askName("Rename look", l.name) { l.name = it; keepCloset(id); fill() } }, "Remove" to { closet(id).looks.remove(l); keepCloset(id); fill() }) }
+    private fun skinMenu(s: Skin) { val id = active; choices(s.name,
+        if ((head?.surfaces?.size ?: 0) > 1) "Add a picture for another piece" to { addSkin(s.id) } else null,
+        "Rename" to { askName("Rename skin", s.name) { s.name = it; keepCloset(id); fill() } }, "Remove" to { removeSkin(id, s) }) }
+    private fun removeSkin(id: String, s: Skin) {
+        val n = closet(id).looks.count { it.worn.skin == s.id }
+        android.app.AlertDialog.Builder(this).setTitle("Remove ${s.name}?").setMessage("This deletes the skin from the app" + (if (n == 0) "" else if (n == 1) ", and the look that uses it" else ", and the $n looks that use it") + ". The picture you loaded it from stays where it is.").setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ ->
+                val c = closet(id); c.skins.remove(s); c.looks.removeAll { it.worn.skin == s.id }; keepCloset(id)
+                savedWorn(id).let { if (it.skin == s.id) prefs.edit().putString("worn-$id", it.copy(skin = "").json().toString()).apply() }; tried[id]?.let { if (it.skin == s.id) tried[id] = it.copy(skin = "") }
+                dress(); drawAvatars(); files.execute { s.pictures.values.forEach { File(File(filesDir, "avatars"), it).delete() } }
+            }.show()
+    }
+    /** Asks the phone for a picture: for a new skin, or for one more piece of the skin with this id. */
+    private fun addSkin(to: String) = browse { prefs.edit().putString("skinfor", "$active\t$to").apply(); pickSkin.launch(arrayOf("image/*")) }
+    private fun loadSkin(id: String, to: String, uri: Uri) {
+        say("Loading the picture…", 60_000)
+        files.execute { try { val (b, name) = read(uri, ". Please use one below 60 MB"); newSkin(id, to, b, name) } catch (e: Throwable) { runOnUiThread { say("Could not use this picture: ${e.message}", 5000) } } }
+    }
+    /** Runs on the file thread. A skin can hold one picture for each material, so the user says what this one is for. */
+    private fun newSkin(id: String, to: String, b: ByteArray, name: String) {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        require(o.outWidth > 0 && o.outHeight > 0) { "the app reads PNG, JPG and WebP" }
+        val a = Avatar(headFile(id).readBytes()); val list = a.surfaces; var at = a.surfaceFor(name)
+        val file = File(File(filesDir, "avatars"), "$id-skin-${java.lang.Long.toString(System.currentTimeMillis(), 36)}.img"); file.writeBytes(b)
+        runOnUiThread {
+            say("", 0); if (isFinishing || isDestroyed || avatars.none { it.id == id }) { file.delete(); return@runOnUiThread }
+            if (list.size < 2) { keepSkin(id, to, list[at].first, file, name); return@runOnUiThread }
+            android.app.AlertDialog.Builder(this).setTitle("What is this picture for?").setSingleChoiceItems(list.map { (m, p) -> p.joinToString(", ", transform = ::plain) + " ($m)" }.toTypedArray(), at) { _, i -> at = i }
+                .setNegativeButton("Cancel") { _, _ -> file.delete() }.setOnCancelListener { file.delete() }.setPositiveButton("Use") { _, _ -> keepSkin(id, to, list[at].first, file, name) }.show()
+        }
+    }
+    private fun keepSkin(id: String, to: String, material: String, file: File, name: String) {
+        val c = closet(id); val old = c.skins.find { it.id == to }
+        if (old != null) { val gone = old.pictures[material]; old.pictures += material to file.name; files.execute { forgetShots(id); if (gone != null) File(file.parentFile, gone).delete(); runOnUiThread { drawAvatars() } } }
+        val s = old ?: Skin(file.name.substringAfterLast("-").substringBefore("."), name, mapOf(material to file.name)).also { c.skins += it }
+        keepCloset(id); if (id == active) put(worn().copy(skin = s.id)); say(if (old == null) "$name added." else "Picture added to ${s.name}.", 1800)
+    }
+
+    // Small round pictures of an avatar in a style, drawn once and kept as files.
+    private val shots = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private val wholes = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
+    private val asked = java.util.Collections.synchronizedSet(HashSet<String>())
+    private fun shotKey(id: String, w: Worn) = "$id\t${w.skin}\t${w.off.sorted().joinToString("\t")}"
+    private fun shotFile(id: String, k: String) = File(File(filesDir, "avatars"), "$id-look-${java.util.UUID.nameUUIDFromBytes(k.toByteArray())}.png")
+    private fun shot(id: String, w: Worn) = if (w == Worn()) faces[id] else shots[shotKey(id, w)]
+    private val redraw = Runnable { if (active.isNotEmpty() && (current == null || paused)) shoot(active, listOf(worn())) }
+    /** Draws the ones that are missing; the screen shows them once they are ready. */
+    private fun shoot(id: String, wanted: List<Worn>) {
+        val jobs = wanted.filter { it != Worn() && asked.add(shotKey(id, it)) }.map { shotKey(id, it) to wear(id, it) }
+        if (jobs.isEmpty()) return
+        files.execute {
+            var a: Avatar? = null
+            for ((k, w) in jobs) try {
+                val f = shotFile(id, k)
+                val b = (if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.path) else null) ?: Portrait.of((a ?: Avatar(headFile(id).readBytes()).also { a = it }).also { it.wear = w })?.also { p -> f.outputStream().use { p.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } ?: continue
+                wholes[k] = b; shots[k] = Portrait.face(b)
+            } catch (e: Throwable) { android.util.Log.w("AVATAR", "look", e) }
+            runOnUiThread { if (!isDestroyed) drawAvatars() }
+        }
+    }
+    /** After an avatar or a skin got another file. Runs on the file thread. */
+    private fun forgetShots(id: String) {
+        for (m in listOf(shots, wholes)) m.keys.removeAll { it.startsWith("$id\t") }
+        synchronized(asked) { asked.removeAll { it.startsWith("$id\t") } }
+        File(filesDir, "avatars").listFiles()?.filter { it.name.startsWith("$id-look-") }?.forEach { it.delete() }
     }
 
     // ---------- calibration ----------
