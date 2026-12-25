@@ -497,6 +497,9 @@ class Look {
     }
 }
 
+/** What an avatar has on, ready to draw: the pieces left out, by name, and for a material the picture file that takes the place of its own. */
+class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap())
+
 /** A head read from a GLB file with ARKit face shapes. Moves its points on the processor, which is quick for this size. */
 class Avatar(file: ByteArray) {
     class Node(val name: String, val t: FloatArray, val r: FloatArray?, val s: FloatArray?) {
@@ -516,6 +519,25 @@ class Avatar(file: ByteArray) {
     val images = ArrayList<ByteArray>()
     /** Pieces the file has but the app does not show, because no bone holds them. */
     val left = ArrayList<String>()
+    @Volatile var wear = Wear()
+    /** The names of the pieces. Several can share a name, such as the frame and the lenses of a pair of glasses; they count as one. */
+    val pieces get() = parts.map { it.name }.distinct()
+    /** The pieces that look like something to put on or take off: not the face, and nothing whose name says that it belongs to the head. */
+    fun extras() = pieces.filter { n ->
+        val face = parts.indices.any { parts[it].name == n && "jawOpen" in morphs[it] }
+        !face && (Regex("glass|goggle|earring|mask|hat|cap|hood|mic|phone|piercing|band|clip|bow", RegexOption.IGNORE_CASE).containsMatchIn(n) || !Regex("eye|hair|face|head|body|teeth|tooth|tongue|brow|lash|mouth|jaw|nose|ear|fur|fluff|neck|horn", RegexOption.IGNORE_CASE).containsMatchIn(n))
+    }
+    /** The materials a skin can bring a new picture for, each with the pieces it covers. */
+    val surfaces: List<Pair<String, List<String>>> get() = (parts.filter { it.image >= 0 }.ifEmpty { parts }).groupBy({ it.material }, { it.name }).map { it.key to it.value.distinct() }
+    /** Which of the surfaces a picture with this file name is probably for: the one it names, otherwise the face. */
+    fun surfaceFor(file: String): Int {
+        fun plain(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+        val f = plain(file); val all = surfaces
+        val named = all.indices.maxByOrNull { i -> (all[i].second + all[i].first).map(::plain).filter { it.length > 2 && it in f }.maxOfOrNull { it.length } ?: 0 } ?: return 0
+        if ((all[named].second + all[named].first).map(::plain).any { it.length > 2 && it in f }) return named
+        val face = parts.indices.maxByOrNull { morphs[it].size } ?: return 0
+        return all.indexOfFirst { it.first == parts[face].material }.coerceAtLeast(0)
+    }
     val shapes: Int
     /** Finds a shape whatever its spelling, such as Angry or angry. */
     fun shapeNamed(name: String) = morphs.flatMap { it.keys }.firstOrNull { it.equals(name, true) }
@@ -647,7 +669,9 @@ class Avatar(file: ByteArray) {
         pose()
         val bones = Array(joints.size) { j -> M4.mul(nodes[joints[j]].world, inverse.copyOfRange(j * 16, j * 16 + 16)) }
         val m = FloatArray(12)
+        val off = wear.off
         parts.forEachIndexed { pi, p ->
+            if (p.name in off) return@forEachIndexed
             val q = p.moved; p.pos.copyInto(q)
             for ((name, s) in morphs[pi]) {
                 val w = v[name] ?: continue; if (w < .002f) continue
@@ -774,7 +798,7 @@ class Box {
             if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v
         } }
         fun from(v: Float, size: Int) = Math.floorDiv((((v * .5f + .5f) * size).coerceIn(0f, size.toFloat()) - EDGE).toInt(), 16) * 16
-        fun long(start: Int, v: Float, size: Int) = ((((v * .5f + .5f) * size).coerceIn(0f, size.toFloat()) + EDGE).toInt() - start + 63) / 64 * 64
+        fun long(start: Int, v: Float, size: Int) = (((((v * .5f + .5f) * size).coerceIn(0f, size.toFloat()) + EDGE).toInt() - start + 63) / 64 * 64).coerceAtLeast(64) // with nothing to draw it stays tiny
         val nx = from(x0, pw); val ny = from(y0, ph); val nw = long(nx, x1, pw); val nh = long(ny, y1, ph)
         // Growing happens at once, shrinking only after two seconds, because a new size costs a moment.
         roomy = if (nw < w - 64 || nh < h - 64) roomy + 1 else 0

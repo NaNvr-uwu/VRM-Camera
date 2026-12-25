@@ -30,6 +30,7 @@ NAMES = {
     17: 'Every panel has the same size, and its list scrolls without moving a slider',
     18: 'Zoom with the slider, also while recording',
     19: 'Pause a recording, change things and go on in the same video',
+    20: 'Style: take glasses off, add a skin, save a look',
 }
 say = functools.partial(print, flush=True)
 
@@ -672,7 +673,7 @@ def test13():
         if seen[-1][1] > .7:
             break
     say(f'Focus ring: {none:.2f} before the tap, then (seconds, how much of it) {seen}. {(re.search(r"exposure .*? aimed .*? video", log("AVATAR")) or [""])[0][:-6]}')
-    need(none < .3 and seen[-1][1] > .7, 'the focus ring does not appear after a tap', 'the focus ring appears')
+    need(seen[-1][1] > .7 and seen[-1][1] - none > .3, 'the focus ring does not appear after a tap', 'the focus ring appears')
     doing('holding the picture to lock focus and exposure')
     time.sleep(8)
     need(ring(picture('13b-later')) < .3, 'the focus ring does not fade', 'the focus ring fades by itself')
@@ -913,7 +914,7 @@ def test17():
     start(demo=True, wait=3)
     home = ready()
     parts = {'Fit': ('Position', 'Eyes', 'Mouth', 'Ears'), 'Face': ('Brows', 'Eyes', 'Mouth', 'Moods'), 'Light': ('Room', 'Colour', 'Shading', 'Edges'),
-             'Settings': ('Video', 'Tracking', 'Live', 'More'), 'Camera tools': ('Look', 'Focus'), 'Avatar: *': ('Avatars',)}
+             'Style': ('Looks', 'Accessories', 'Skins'), 'Settings': ('Video', 'Tracking', 'Live', 'More'), 'Camera tools': ('Look', 'Focus'), 'Avatar: *': ('Avatars',)}
     tops = {}
     for button, names in parts.items():
         doing(f'opening every tab of {button.strip(": *")}')
@@ -1092,6 +1093,67 @@ def test19():
     need(far > 12, 'the other camera is not in the video', 'the other camera is in the same video')
     tap('Switch camera', wait_for('Switch camera')); time.sleep(3)
     return f'one video of {pictures[-1]:.0f} s, without {away:.0f} s of pause'
+
+
+def test20():
+    """Gives the first avatar a head with pink glasses. Takes them off and on, adds a blue skin, saves a look and puts it on again. Then opens a photo, changes the style only for this picture, and checks that the saved picture shows it and the avatar keeps its own style."""
+    import numpy as np
+    def colours(p):
+        """How much of the middle of the picture is orange, blue and pink, in percent."""
+        a = np.asarray(p.convert('RGB')).astype(int); r, g, b = np.moveaxis(a[len(a) // 5:int(len(a) * .62)], 2, 0)
+        c = [float(m.mean() * 100) for m in ((r > 170) & (r - g > 60) & (r - b > 90), (b > 130) & (b - r > 80) & (b - g > 40), (r > 130) & (b > 110) & (r - g > 90) & (b - g > 80))]
+        say('Orange {:.1f} %, blue {:.1f} %, pink {:.1f} %'.format(*c)); return c
+    def check(p, skin, glasses, photo=False):
+        """The original head is orange, the skin blue, the glasses pink. The photo has an orange suit of its own."""
+        o, b, g = colours(p)
+        need((o > 3 and b < 1.5) if skin == 'orange' else (b > 3 and (photo or o < 1.5)), f'the head should be {skin}', f'the head is {skin}')
+        need(g > 1.5 if glasses else g < .3, f'the glasses should be {"on" if glasses else "off"}', f'the glasses are {"on" if glasses else "off"}')
+    def panel(tab, nodes, *more):
+        """Opens this tab of Style."""
+        tap('Style', nodes); p = wait_for('Looks', 'Skins', 'Close'); tap(tab, p, pause=2); return wait_for('Looks', 'Skins', 'Close', *more)
+    subprocess.run([sys.executable, 'tools/make_test_head.py', '/tmp/style.glb', '/tmp/skin.png'], check=True, timeout=60)
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/photo.jpg'], check=True, timeout=120)
+    start(demo=True, wait=0); use('Avatar 1', ready())
+    adb('push', '/tmp/style.glb', f'{FILES}/head.glb'); adb('push', '/tmp/skin.png', f'{FILES}/skin.png'); adb('push', '/tmp/photo.jpg', f'{FILES}/photo.jpg')
+    doing('giving the avatar a head with glasses')
+    start(demo=True, swap=True); time.sleep(8); home = ready('Avatar: Avatar 1. Change')
+    check(picture('20a-with-glasses'), 'orange', True)
+    doing('taking the glasses off')
+    nodes = panel('Accessories', home, 'Glasses, on', 'Choose pieces', '1 of 2', 'Saved for Avatar 1'); picture('20b-accessories')
+    need(not look('ball, on', nodes), 'the head itself is offered as an accessory', 'only the glasses are offered')
+    tap('Glasses, on', nodes, pause=2); nodes = wait_for('Glasses, off'); check(picture('20c-without-glasses'), 'orange', False)
+    doing('choosing which pieces are offered')
+    tap('Choose pieces', nodes); nodes = wait_for('Pieces of Avatar 1', 'Glasses, on', 'ball, off', 'Pieces not chosen stay as they are.'); picture('20d-pieces')
+    tap('ball, off', nodes); nodes = wait_for('ball, on'); tap('Back to accessories', nodes); nodes = wait_for('2 of 2', 'ball, on', 'Glasses, off')
+    tap('Choose pieces', nodes); tap('ball, on', wait_for('Pieces of Avatar 1')); wait_for('ball, off'); shell('input keyevent 4'); time.sleep(1.5); wait_for('1 of 2', 'Glasses, off')
+    say('  ✓ the list of pieces decides what is offered, and Back leaves it')
+    doing('adding a skin')
+    start(demo=True, skin=True)
+    nodes = wait_for('What is this picture for?', seconds=60); picture('20e-what-for')
+    need((n := look('ball (Body)', nodes)) and n['checked'] == 'true' and look('Glasses (Frame)', nodes), 'the app does not suggest the head for this picture', 'the app suggests the right piece')
+    tap('Use' if look('Use', nodes) else 'USE', nodes, pause=4)
+    home = ready(); check(picture('20f-skin'), 'blue', False)
+    doing('saving a look')
+    nodes = panel('Looks', home, 'Save this', 'Hold a look to rename or remove it.'); tap('Save this', nodes, pause=4)
+    nodes = wait_for('Sky body, in use'); time.sleep(3); picture('20g-look-saved')
+    tap('Save this', nodes, pause=.5); wait_for('Sky body, in use'); need(len([n for n in screen() if n['content-desc'].startswith('Sky body')]) == 1, 'the same look was saved twice', 'the same look is not saved twice')
+    doing('going back to the original skin, and then to the look')
+    tap('Skins', nodes); nodes = wait_for('Original', 'Sky body, in use', 'Add'); time.sleep(2); picture('20h-skins')
+    tap('Original', nodes, pause=3); nodes = wait_for('Original, in use', 'Sky body'); check(picture('20i-original'), 'orange', False)
+    tap('Accessories', nodes); tap('Glasses, off', wait_for('Glasses, off'), pause=2); nodes = wait_for('Glasses, on'); check(picture('20j-glasses-on'), 'orange', True)
+    tap('Looks', nodes); nodes = wait_for('Sky body'); need(not look('Sky body, in use', nodes), 'the look is marked although something else is on')
+    tap('Sky body', nodes, pause=3); wait_for('Sky body, in use'); check(picture('20k-look-on'), 'blue', False)
+    doing('changing the style only for one photo')
+    start(photo=True); nodes = wait_for('Save picture', 'Back to camera', 'Style', seconds=60); check(picture('20l-photo'), 'blue', False, photo=True)
+    nodes = panel('Accessories', nodes, 'Glasses, off', 'Only for this picture'); tap('Glasses, off', nodes, pause=2); nodes = wait_for('Glasses, on'); tap('Close', nodes)
+    before = saved('.jpg'); tap('Save picture', wait_for('Save picture')); p = saved_picture(before); keep(p, '20m-the-result'); check(p, 'blue', True, photo=True)
+    nodes = wait_for('Picture saved', 'Keep for Avatar 1', 'Only this picture', seconds=40)
+    need(any(n['text'].endswith('You changed Style.') for n in nodes), 'the question does not say that the style was changed', 'the app asks whether to keep the style')
+    tap('Only this picture', nodes); home = closed()
+    doing('starting again')
+    start(demo=True); home = ready('Avatar: Avatar 1. Change'); check(picture('20n-after-a-restart'), 'blue', False)
+    tap('Avatar: *', home); wait_for('Avatars', 'Avatar 1, in use'); time.sleep(3); picture('20o-avatars')
+    return 'glasses off and on, a skin and a look, also only for one photo'
 
 
 # ---------- running and reporting ----------

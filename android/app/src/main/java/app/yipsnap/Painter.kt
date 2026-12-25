@@ -23,16 +23,18 @@ class Painter {
     var tight = false
     private val box = Box(); private var layerW = 0; private var layerH = 0
     private val fbo = IntArray(2); private val rbo = IntArray(2); private val into = IntArray(1)
-    private class Mesh(val vao: Int, val points: Int, val count: Int, val texture: Int, val part: Avatar.Part)
+    private class Mesh(val vao: Int, val points: Int, val count: Int, val part: Avatar.Part) { var texture = 0 }
     private var meshes = emptyList<Mesh>()
     private var avatar: Avatar? = null
+    private var worn: Wear? = null // what the pictures below belong to
+    private val pictures = HashMap<String, Int>() // each picture is loaded once, however many pieces use it
     private var fresh = true
     private var bare = false // the layer is empty and stays so
 
     /** Call once whenever the drawing context is new. */
     fun start() {
         headP = program(Shaders.HEAD_V, Shaders.HEAD_F); mixP = program(Shaders.MIX_V, Shaders.MIX_F)
-        film = 0; layer = 0; filmW = 0; filmH = 0; w = 0; h = 0; layerW = 0; layerH = 0; into[0] = 0; meshes = emptyList(); fresh = true
+        film = 0; layer = 0; filmW = 0; filmH = 0; w = 0; h = 0; layerW = 0; layerH = 0; into[0] = 0; meshes = emptyList(); pictures.clear(); worn = null; fresh = true
         G.glDisable(G.GL_DITHER)
     }
     fun setAvatar(a: Avatar?) { avatar = a; fresh = true }
@@ -70,7 +72,8 @@ class Painter {
     /** Draws the avatar alone into its layer. */
     fun head(head: FloatArray?, shapes: Map<String, Float>, dt: Float, on: Boolean) {
         val a = avatar
-        if (fresh) { meshes.forEach { G.glDeleteVertexArrays(1, intArrayOf(it.vao), 0); G.glDeleteBuffers(1, intArrayOf(it.points), 0); G.glDeleteTextures(1, intArrayOf(it.texture), 0) }; meshes = a?.let(::build) ?: emptyList(); fresh = false }
+        if (fresh) { meshes.forEach { G.glDeleteVertexArrays(1, intArrayOf(it.vao), 0); G.glDeleteBuffers(1, intArrayOf(it.points), 0) }; pictures.values.forEach { G.glDeleteTextures(1, intArrayOf(it), 0) }; pictures.clear(); worn = null; meshes = a?.let(::build) ?: emptyList(); fresh = false }
+        val wear = a?.wear; if (a != null && wear != null && wear !== worn) { dress(a, wear); worn = wear }
         if (!Trial.avatar) { // the heat test leaves the avatar out: empty the layer once, then do nothing
             if (!bare) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glGenerateMipmap(G.GL_TEXTURE_2D); bare = true }
             return
@@ -81,7 +84,7 @@ class Painter {
         if (!shows && bare) return // still empty from last time
         val model = if (shows) { a!!.move(shapes); a.place(head!!) } else null
         val view = M4.perspective(FOV, w / h.toFloat(), 1f, 1000f)
-        if (model != null) { if (tight) box.around(a!!.parts, M4.mul(view, model), w, h) else box.whole(w, h); layer(box.w, box.h) }
+        if (model != null) { if (tight) box.around(a!!.parts.filter { it.name !in wear!!.off }, M4.mul(view, model), w, h) else box.whole(w, h); layer(box.w, box.h) }
         bare = !shows
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0]); G.glViewport(0, 0, layerW, layerH)
         G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_BLEND)
@@ -95,6 +98,7 @@ class Painter {
             G.glUniform1f(G.glGetUniformLocation(headP, "uDynamic"), look.dynamic); G.glUniform3fv(G.glGetUniformLocation(headP, "uShine"), 4, look.shine, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uGlow"), 3, look.glow, 0)
             G.glUniform1i(G.glGetUniformLocation(headP, "map"), 0); G.glActiveTexture(G.GL_TEXTURE0)
             for (m in meshes) {
+                if (wear != null && m.part.name in wear.off) continue
                 // Surfaces made to be seen from one side only have hidden insides that would show through, such as behind the eyelids.
                 if (m.part.both) G.glDisable(G.GL_CULL_FACE) else G.glEnable(G.GL_CULL_FACE)
                 G.glBindVertexArray(m.vao); G.glBindBuffer(G.GL_ARRAY_BUFFER, m.points)
@@ -145,14 +149,27 @@ class Painter {
         val tri = ByteBuffer.allocateDirect(p.tri.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer().put(p.tri).apply { position(0) }
         G.glBindBuffer(G.GL_ELEMENT_ARRAY_BUFFER, ids[3]); G.glBufferData(G.GL_ELEMENT_ARRAY_BUFFER, p.tri.size * 4, tri, G.GL_STATIC_DRAW)
         G.glBindVertexArray(0)
+        Mesh(ids[0], ids[1], p.tri.size, p)
+    }
+
+    /** Loads the pictures of the pieces that are on, and lets go of those no longer needed first, because a large one takes 85 MB. */
+    private fun dress(a: Avatar, wear: Wear) {
+        val need = meshes.filter { it.part.name !in wear.off }.associateWith { wear.pictures[it.part.material] ?: "#${it.part.image}" }
+        for (k in pictures.keys - need.values.toSet()) G.glDeleteTextures(1, intArrayOf(pictures.remove(k)!!), 0)
+        for ((m, k) in need) m.texture = pictures.getOrPut(k) { load(a.images.getOrNull(m.part.image), if (k.startsWith("#")) null else k) }
+    }
+    private fun load(image: ByteArray?, file: String?): Int {
         val t = texture(true); G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_S, G.GL_REPEAT); G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_WRAP_T, G.GL_REPEAT)
-        val image = a.images.getOrNull(p.image)
-        val b = image?.let { BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inScaled = false; inPremultiplied = false }) } ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
+        fun open(how: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; how(o)
+            return how(BitmapFactory.Options().apply { inScaled = false; inPremultiplied = false; inSampleSize = 1; while (max(o.outWidth, o.outHeight) / inSampleSize > 4096) inSampleSize *= 2 })
+        }
+        val b = file?.let { f -> open { BitmapFactory.decodeFile(f, it) } } ?: image?.let { i -> open { BitmapFactory.decodeByteArray(i, 0, i.size, it) } } ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
         // Uploaded by hand because Android refuses pictures whose colours are not premultiplied.
         val px = ByteBuffer.allocateDirect(b.width * b.height * 4).order(ByteOrder.nativeOrder()); val argb = if (b.config == Bitmap.Config.ARGB_8888) b else b.copy(Bitmap.Config.ARGB_8888, false)
         argb.copyPixelsToBuffer(px); px.position(0)
         G.glTexImage2D(G.GL_TEXTURE_2D, 0, G.GL_RGBA, b.width, b.height, 0, G.GL_RGBA, G.GL_UNSIGNED_BYTE, px); G.glGenerateMipmap(G.GL_TEXTURE_2D)
-        Mesh(ids[0], ids[1], p.tri.size, t, p)
+        if (argb !== b) argb.recycle(); b.recycle(); return t
     }
 
     fun texture(mip: Boolean): Int {
