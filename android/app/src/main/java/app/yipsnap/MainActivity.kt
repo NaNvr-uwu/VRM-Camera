@@ -470,6 +470,7 @@ class MainActivity : ComponentActivity() {
                     "Skins" -> { grid(body, listOf(Item("Original", shot(active, Worn()), Icon.FACE, now.skin.isEmpty(), null) { put(now.copy(skin = "")) }) + c.skins.map { s -> Item(s.name, shot(active, Worn(s.id)), Icon.FACE, s.id == now.skin, { skinMenu(s) }) { put(now.copy(skin = s.id)) } } + Item("Add", null, Icon.PLUS, false, null) { addSkin("") }); shoot(active, c.skins.map { Worn(it.id) }) }
                     "Accessories" -> {
                         for (p in offered(a)) toggle(plain(p), "", p !in now.off) { put(now.copy(off = if (p in now.off) now.off - p else now.off + p)) }
+                        if (a.pieces.size > 1 && offered(a).isEmpty()) body.addView(label(if (c.chosen == null) "This avatar's file seems to have nothing to put on or take off." else "No pieces are chosen for this list.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(4)) })
                         if (a.pieces.size > 1) row("Choose pieces", "What this list offers for ${activeName()}", label("${offered(a).size} of ${a.pieces.size}", 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { choosing = true; fill() }
                         else body.addView(label("This avatar's file is all one piece, so there is nothing to take off.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
                     }

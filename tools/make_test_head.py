@@ -1,4 +1,4 @@
-"""Writes a simple ball-shaped head with a few ARKit shapes, only for testing the app. With a second file name, the head also wears green glasses, and that file gets a blue skin for it."""
+"""Writes a simple ball-shaped head with a few ARKit shapes, only for testing the app. With a second file name, the head also wears pink glasses, and that file gets a blue skin for it."""
 import json, math, struct, sys, zlib
 P, N, T, I = [], [], [], []
 R, C = 24, 32
@@ -31,7 +31,7 @@ g = {'asset': {'version': '2.0'}, 'nodes': [{'name': 'head', 'children': [1, 2]}
 if len(sys.argv) > 2:
     open(sys.argv[2], 'wb').write(image(squares((40, 90, 235), (215, 230, 255))))
     g['materials'][0]['name'] = 'Body'; g['materials'].append({'name': 'Frame', 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': 1}}}); g['textures'].append({'source': 1})
-    g['images'].append({'mimeType': 'image/png', 'bufferView': add(image(squares((20, 190, 60), (20, 190, 60))))})
+    g['images'].append({'mimeType': 'image/png', 'bufferView': add(image(squares((235, 20, 210), (235, 20, 210))))})
     corners = [(x, y, z) for x in (-.09, .09) for y in (.1, .15) for z in (-.16, -.08)]; box = [0, 1, 3, 0, 3, 2, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 3, 7, 1, 7, 5]
     g['nodes'].append({'name': 'Glasses', 'mesh': 1, 'skin': 0}); g['meshes'].append({'primitives': [{'attributes': {'POSITION': F([v for c in corners for v in c], 'VEC3', 3), 'NORMAL': F([0, 0, -1] * 8, 'VEC3', 3), 'TEXCOORD_0': F([0, 0] * 8, 'VEC2', 2), 'JOINTS_0': put([0] * 32, 'VEC4', 5123, 4, 'H'), 'WEIGHTS_0': F([1, 0, 0, 0] * 8, 'VEC4', 4)}, 'indices': put(box, 'SCALAR', 5125, 1, 'I'), 'material': 1}]})
 blob += b'\0' * (-len(blob) % 4); g['buffers'] = [{'byteLength': len(blob)}]; j = json.dumps(g).encode(); j += b' ' * (-len(j) % 4)

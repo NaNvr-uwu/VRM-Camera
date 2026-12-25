@@ -1093,17 +1093,17 @@ def test19():
 
 
 def test20():
-    """Gives the first avatar a head with green glasses. Takes them off and on, adds a blue skin, saves a look and puts it on again. Then opens a photo, changes the style only for this picture, and checks that the saved picture shows it and the avatar keeps its own style."""
+    """Gives the first avatar a head with pink glasses. Takes them off and on, adds a blue skin, saves a look and puts it on again. Then opens a photo, changes the style only for this picture, and checks that the saved picture shows it and the avatar keeps its own style."""
     import numpy as np
     def colours(p):
-        """How much of the middle of the picture is orange, blue and green, in percent."""
-        a = np.asarray(p.convert('RGB')).astype(int); r, g, b = np.moveaxis(a[len(a) // 4:int(len(a) * .62)], 2, 0)
-        c = [float(m.mean() * 100) for m in ((r > 170) & (r - g > 60) & (r - b > 90), (b > 130) & (b - r > 80) & (b - g > 40), (g > 90) & (g - r > 60) & (g - b > 50))]
-        say('Orange {:.1f} %, blue {:.1f} %, green {:.1f} %'.format(*c)); return c
-    def check(p, skin, glasses):
-        """The original head is orange, the skin blue, the glasses green."""
+        """How much of the middle of the picture is orange, blue and pink, in percent."""
+        a = np.asarray(p.convert('RGB')).astype(int); r, g, b = np.moveaxis(a[len(a) // 5:int(len(a) * .62)], 2, 0)
+        c = [float(m.mean() * 100) for m in ((r > 170) & (r - g > 60) & (r - b > 90), (b > 130) & (b - r > 80) & (b - g > 40), (r > 130) & (b > 110) & (r - g > 90) & (b - g > 80))]
+        say('Orange {:.1f} %, blue {:.1f} %, pink {:.1f} %'.format(*c)); return c
+    def check(p, skin, glasses, photo=False):
+        """The original head is orange, the skin blue, the glasses pink. The photo has an orange suit of its own."""
         o, b, g = colours(p)
-        need((o > 3 and b < 1.5) if skin == 'orange' else (b > 3 and o < 1.5), f'the head should be {skin}', f'the head is {skin}')
+        need((o > 3 and b < 1.5) if skin == 'orange' else (b > 3 and (photo or o < 1.5)), f'the head should be {skin}', f'the head is {skin}')
         need(g > 1.5 if glasses else g < .3, f'the glasses should be {"on" if glasses else "off"}', f'the glasses are {"on" if glasses else "off"}')
     def panel(tab, nodes, *more):
         """Opens this tab of Style."""
@@ -1141,9 +1141,9 @@ def test20():
     tap('Looks', nodes); nodes = wait_for('Sky body'); need(not look('Sky body, in use', nodes), 'the look is marked although something else is on')
     tap('Sky body', nodes, pause=3); wait_for('Sky body, in use'); check(picture('20k-look-on'), 'blue', False)
     doing('changing the style only for one photo')
-    start(photo=True); nodes = wait_for('Save picture', 'Back to camera', 'Style', seconds=60); check(picture('20l-photo'), 'blue', False)
+    start(photo=True); nodes = wait_for('Save picture', 'Back to camera', 'Style', seconds=60); check(picture('20l-photo'), 'blue', False, photo=True)
     nodes = panel('Accessories', nodes, 'Glasses, off', 'Only for this picture'); tap('Glasses, off', nodes, pause=2); nodes = wait_for('Glasses, on'); tap('Close', nodes)
-    before = saved('.jpg'); tap('Save picture', wait_for('Save picture')); p = saved_picture(before); keep(p, '20m-the-result'); check(p, 'blue', True)
+    before = saved('.jpg'); tap('Save picture', wait_for('Save picture')); p = saved_picture(before); keep(p, '20m-the-result'); check(p, 'blue', True, photo=True)
     nodes = wait_for('Picture saved', 'Keep for Avatar 1', 'Only this picture', seconds=40)
     need(any(n['text'].endswith('You changed Style.') for n in nodes), 'the question does not say that the style was changed', 'the app asks whether to keep the style')
     tap('Only this picture', nodes); home = closed()
