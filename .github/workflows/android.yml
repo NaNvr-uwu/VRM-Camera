@@ -111,7 +111,7 @@ jobs:
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           while true; do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | startswith("1. ")) | .conclusion // "running"' || echo running)
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.name | startswith("1. ")) | .conclusion // "running"') || result=running # GitHub sometimes answers with an error, whose text must not count as a result
             case "$result" in
               success) echo "The app is ready"; break ;;
               running|"") sleep 5 ;;
