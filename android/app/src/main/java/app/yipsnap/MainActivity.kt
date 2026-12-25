@@ -234,7 +234,7 @@ class MainActivity : ComponentActivity() {
         stage.contentDescription = "Camera picture"
         ring = FocusRing(this, { ev -> Settings["ev"] = ev; prefs.edit().putFloat("s-ev", ev).apply(); camera.expose(); zoomBar.wake() }) { camera.letGo() }
         zoomBar = ZoomBar(this, camera) { on ->
-            if (on && !ring.locked) { if (ring.visibility == View.VISIBLE) { ring.hide(); camera.letGo() } } else ring.veil(on) }.apply { left = { showZoom() } }
+            if (on && !ring.locked) { if (ring.visibility == View.VISIBLE) { ring.hide(); camera.letGo() } } else ring.veil(on) }.apply { away = { showZoom() } }
         zoomSign = label("", 16f, 600).apply { gravity = Gravity.CENTER; minWidth = dp(64); setPadding(dp(14), 0, dp(14), 0); background = Style.box(Style.firm, dp(22).toFloat()); visibility = View.GONE; asButton(); setOnClickListener { camera.zoomTo(1f); showZoom() } }
         var x = -1f; var y = -1f; var apart = 0f; var zoom0 = 1f; var two = false
         fun span(e: android.view.MotionEvent) = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))

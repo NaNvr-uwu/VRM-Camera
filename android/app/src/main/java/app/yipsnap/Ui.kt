@@ -154,8 +154,9 @@ class ZoomBar(c: Context, private val camera: Camera, private val held: (Boolean
     init { visibility = GONE }
     /** Comes with the focus ring and goes by itself, unless `stay` is set. */
     fun show(stay: Boolean) { stays = stay; if (camera.marks().size < 2) { hide(); return }; visibility = VISIBLE; wake(); refresh() }
-    fun hide() { removeCallbacks(gone); animate().cancel(); if (dragging) { dragging = false; held(false) }; alpha = 1f; if (visibility != GONE) { visibility = GONE; left() } }
-    var left: () -> Unit = {}
+    fun hide() { removeCallbacks(gone); animate().cancel(); if (dragging) { dragging = false; held(false) }; alpha = 1f; if (visibility != GONE) { visibility = GONE; away() } }
+    /** Called once the slider has gone. */
+    var away: () -> Unit = {}
     fun wake() { removeCallbacks(gone); animate().cancel(); alpha = 1f; if (!stays && !dragging) postDelayed(gone, 5000) }
     fun refresh() { contentDescription = "Zoom slider, ${name(camera.zoom)}"; invalidate() }
     override fun onDetachedFromWindow() { removeCallbacks(gone); super.onDetachedFromWindow() }
