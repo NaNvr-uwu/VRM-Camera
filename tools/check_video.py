@@ -35,11 +35,15 @@ def check(path, seconds):
     return frames
 
 
-def shows_test_head(picture):
-    """The test head is an egg with orange and cream squares. Looks for both colours in the middle of the picture."""
+def shows_test_head(picture, dim=False):
+    """The test head is an egg with orange and cream squares. Looks for both colours in the middle of the picture. In the darker room of the back camera (dim) the head takes on the room's light, so the colours are darker there."""
     a = np.asarray(picture.convert('RGB')).astype(int)
     r, g, b = np.moveaxis(a[len(a) // 4:int(len(a) * .62)], 2, 0)
-    orange = ((r > 210) & (g > 90) & (g < 150) & (b < 100)).mean() * 100
-    cream = ((r > 235) & (g > 220) & (b > 150) & (b < 215) & (r - b > 25)).mean() * 100
+    if dim:
+        orange = ((r > 180) & (g > 60) & (g < 130) & (b < 90) & (r - g > 90)).mean() * 100
+        cream = ((r > 200) & (g > 165) & (b > 120) & (r - b > 40) & (r - g < 60)).mean() * 100
+    else:
+        orange = ((r > 210) & (g > 90) & (g < 150) & (b < 100)).mean() * 100
+        cream = ((r > 235) & (g > 220) & (b > 150) & (b < 215) & (r - b > 25)).mean() * 100
     print(f'Test head: {orange:.1f} % orange, {cream:.1f} % cream (at least 3 % each)')
     return orange >= 3 and cream >= 3

@@ -29,6 +29,7 @@ import kotlin.concurrent.thread
 /**
  * Writes one video with sound to the gallery. Pictures arrive on the drawing thread with the time the camera took them,
  * and sound carries the time the microphone heard it, on the same clock. So both stay together however long the drawing took.
+ * A pause is a piece of that clock that is left out: nothing from it is written, and everything later moves up by its length.
  */
 class Recorder(private val context: Context, val w: Int, val h: Int, private val sound: Boolean, soft: Boolean, private val style: Int, private val front: Boolean, private val voice: Voice?, private val done: (Recorder, Uri?, String?) -> Unit) {
     private val video: MediaCodec = if (soft) try { MediaCodec.createByCodecName("c2.android.avc.encoder") } catch (_: Exception) { MediaCodec.createEncoderByType("video/avc") } else MediaCodec.createEncoderByType("video/avc")
@@ -40,7 +41,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     /** True when pictures were drawn but the encoder never returned any. */
     val silent get() = pictures > 5 && came[0] == 0
     /** What happened, for finding faults. */
-    fun note() = "$encoder, drawn $pictures, encoded ${came[0]} (${ends[0]}), sound ${came[1]} (${ends[1]}, ${arrayOf("camera", "clear voice", "natural")[style]}, $channels ch${if (aimed) ", aimed" else ""}), file ${if (writing) "open" else "not started"}${problem?.let { ", $it" } ?: ""}"
+    fun note() = "$encoder, drawn $pictures, encoded ${came[0]} (${ends[0]}), sound ${came[1]} (${ends[1]}, ${arrayOf("camera", "clear voice", "natural")[style]}, $channels ch${if (aimed) ", aimed" else ""}), file ${if (writing) "open" else "not started"}${if (cuts.isEmpty()) "" else ", paused ${cuts.size} times"}${problem?.let { ", $it" } ?: ""}"
     private var audio: MediaCodec? = null
     private var mic: AudioRecord? = null
     private var channels = 1
@@ -53,13 +54,32 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     private val lock = Any()
     @Volatile private var writing = false
     @Volatile private var stopping = false
-    @Volatile private var first = -1L // time of the first picture, in microseconds
+    @Volatile private var first = -1L // time of the first picture, in microseconds, without pauses
     @Volatile private var last = -1L
     @Volatile private var problem: String? = null
     @Volatile var pictures = 0; private set
     @Volatile var waited = 0L; private set
     private var awake = 0L
-    val startedAt = SystemClock.elapsedRealtime()
+    private val startedAt = micros()
+
+    /** A pause, from and to in microseconds. It is open while the recording is paused. */
+    private class Cut(val from: Long, val to: Long = Long.MAX_VALUE)
+    @Volatile private var cuts = emptyList<Cut>()
+    private fun micros() = SystemClock.elapsedRealtimeNanos() / 1000
+    /** Where a moment lies once the pauses are left out; null if it belongs to a pause. */
+    private fun without(us: Long): Long? { var t = us; for (c in cuts) if (us >= c.to) t -= c.to - c.from else if (us > c.from) return null; return t }
+    val paused get() = cuts.lastOrNull()?.to == Long.MAX_VALUE
+    /** How long the video is so far, in seconds. */
+    val seconds get(): Long { val c = cuts.lastOrNull(); val now = if (c != null && c.to == Long.MAX_VALUE) c.from else micros(); return ((without(now) ?: now) - startedAt) / 1_000_000 }
+    fun pause() { if (!paused && !stopping) cuts = cuts + Cut(micros()) }
+    /** Goes on in the same video. The other camera may be in use by now, so the microphone is aimed again. */
+    fun resume(front: Boolean) {
+        val c = cuts.lastOrNull() ?: return; if (!paused || stopping) return
+        try { mic?.let { aimed = aim(it, front) } } catch (_: Exception) {}
+        try { video.setParameters(android.os.Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) } catch (_: Exception) {} // a new scene begins, so it gets a complete picture
+        cuts = cuts.dropLast(1) + Cut(c.from, micros())
+    }
+    private fun aim(m: AudioRecord, front: Boolean) = m.setPreferredMicrophoneDirection(if (front) MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER else MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER)
 
     private class Sample(val track: Int, val data: ByteBuffer, val info: MediaCodec.BufferInfo)
     private val tracks = intArrayOf(-1, -1)
@@ -100,7 +120,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             if (m.state == AudioRecord.STATE_INITIALIZED) { mic = m; channels = n; break } else m.release()
         }
         checkNotNull(mic) { "the microphone is in use" }
-        aimed = mic!!.setPreferredMicrophoneDirection(if (front) MicrophoneDirection.MIC_DIRECTION_TOWARDS_USER else MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER)
+        aimed = aim(mic!!, front)
         audio = MediaCodec.createEncoderByType("audio/mp4a-latm").apply {
             configure(MediaFormat.createAudioFormat("audio/mp4a-latm", RATE, channels).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, 128_000 * channels); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
@@ -114,6 +134,7 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
     fun picture(taken: Long, draw: () -> Unit): Unit = synchronized(lock) {
         val us = taken / 1000
         if (stopping || us <= last || us < awake) return
+        val at = without(us) ?: return // pictures from before the pause may still arrive during it, and belong to the video
         val d = EGL14.eglGetCurrentDisplay(); val c = EGL14.eglGetCurrentContext()
         val s = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW); val rs = EGL14.eglGetCurrentSurface(EGL14.EGL_READ)
         try {
@@ -121,9 +142,9 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
             check(EGL14.eglMakeCurrent(d, e, e, c)) { "drawing the video failed (${EGL14.eglGetError()})" }
             draw()
             // The very first picture can take the encoder a moment, so the clock starts with the second one.
-            if (pictures == 1) first = us - 33_333
+            if (pictures == 1) first = at - 33_333
             last = us
-            EGLExt.eglPresentationTimeANDROID(d, e, if (pictures == 0) 0 else (us - first) * 1000)
+            EGLExt.eglPresentationTimeANDROID(d, e, if (pictures == 0) 0 else (at - first) * 1000)
             val t = System.nanoTime()
             check(EGL14.eglSwapBuffers(d, e)) { "drawing the video failed (${EGL14.eglGetError()})" }
             if (pictures == 0) awake = SystemClock.elapsedRealtimeNanos() / 1000 // older pictures waited while the encoder woke up
@@ -149,9 +170,9 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
 
     private val heard = ShortArray(2048)
     private fun listen() {
-        val mic = mic!!; val codec = audio!!; val at = AudioTimestamp(); var frames = 0L; var ended = false; var prev = -1L
+        val mic = mic!!; val codec = audio!!; val at = AudioTimestamp(); var frames = 0L; var ended = false; var prev = -1L; var i = -1
         while (!ended) {
-            val i = codec.dequeueInputBuffer(10_000)
+            if (i < 0) i = codec.dequeueInputBuffer(10_000)
             if (i >= 0) {
                 val b = codec.getInputBuffer(i)!!; b.clear()
                 val bytes = mic.read(b, minOf(b.capacity(), 4096)); val n = bytes / channels; check(bytes >= 0) { "the microphone stopped" }
@@ -161,8 +182,11 @@ class Recorder(private val context: Context, val w: Int, val h: Int, private val
                 frames += n / 2
                 if (voice != null && n > 1) { b.position(0); b.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer().get(heard, 0, bytes / 2); b.position(0); voice.feed(heard, n / 2, channels, us) }
                 ended = stopping && (last < 0 || us > last || SystemClock.elapsedRealtime() - stopAt > 1500)
-                val t = maxOf(us, prev + 1); prev = t
-                codec.queueInputBuffer(i, 0, bytes, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                val part = without(us) // null during a pause: what was heard is not written, and the next piece uses the same buffer
+                if (part != null || ended) {
+                    val t = maxOf(part ?: 0, prev + 1); prev = t
+                    codec.queueInputBuffer(i, 0, if (part == null) 0 else bytes, t, if (ended) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0); i = -1
+                }
             }
             drain(codec, 1, ended)
         }
