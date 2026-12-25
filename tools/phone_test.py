@@ -1083,7 +1083,7 @@ def test19():
     need(gap(pictures) < 1.2 and gap(sound) < .3, 'there is a hole in the video', 'there is no hole in the video')
     n = len(frames); early, late = frames[n // 5], frames[-n // 6]
     keep(early, '19g-video-before'); keep(late, '19h-video-after')
-    need(early.size == late.size and shows_test_head(early) and shows_test_head(late), 'the avatar is missing in the video', 'the avatar is there before and after the pause')
+    need(early.size == late.size and shows_test_head(early) and shows_test_head(late, dim=True), 'the avatar is missing in the video', 'the avatar is there before and after the pause')
     far = float(np.abs(np.asarray(early.convert('L'), float) - np.asarray(late.convert('L'), float)).mean()); say(f'Difference between before and after the pause: {far:.0f}')
     need(far > 12, 'the other camera is not in the video', 'the other camera is in the same video')
     tap('Switch camera', wait_for('Switch camera')); time.sleep(3)

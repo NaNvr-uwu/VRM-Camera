@@ -226,7 +226,7 @@ class ZoomBar(c: Context, private val camera: Camera, private val held: (Boolean
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> { dragging = true; wake(); held(true); slide(e.x) }
             MotionEvent.ACTION_MOVE -> if (dragging) slide(e.x)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) { dragging = false; wake(); held(false) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) { if (e.actionMasked == MotionEvent.ACTION_UP) slide(e.x); dragging = false; wake(); held(false) } // counts where the finger left, not the last move before it
         }
         return true
     }
