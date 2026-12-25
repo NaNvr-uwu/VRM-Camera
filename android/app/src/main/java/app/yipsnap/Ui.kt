@@ -224,28 +224,53 @@ class Knob(c: Context, private val on: Boolean) : View(c) {
     override fun onDraw(c: Canvas) { val h = height.toFloat(); p.color = if (on) Style.accent else Color.argb(90, 255, 255, 255); c.drawRoundRect(0f, 0f, width.toFloat(), h, h / 2, h / 2, p); p.color = -1; c.drawCircle(if (on) width - h / 2 else h / 2, h / 2, h * .4f, p) }
 }
 
-/** A panel that can be pulled down to close it. */
+/** The list inside a panel. A finger that moves up or down scrolls, also when it starts on a slider; only a sideways move changes the slider. */
 @SuppressLint("ViewConstructor")
-class Sheet(c: Context, private val limit: () -> Int, private val close: () -> Unit) : LinearLayout(c) {
-    private var x0 = 0f; private var y0 = 0f; private var pulling = false; private val slop = ViewConfiguration.get(c).scaledTouchSlop
-    var scroll: ScrollView? = null
-    private val grip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(140, 255, 255, 255) }
+class Roll(c: Context, private val place: String, private var spot: Int) : ScrollView(c) {
+    private var x0 = 0f; private var y0 = 0f; private val slop = ViewConfiguration.get(c).scaledTouchSlop
+    init { isVerticalScrollBarEnabled = false; isVerticalFadingEdgeEnabled = true; setFadingEdgeLength((16 * resources.displayMetrics.density).toInt()) }
+    /** Where the list stands, for the next one that shows the same. */
+    fun spotFor(k: String) = if (k == place) maxOf(spot, scrollY) else 0
+    override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { x0 = e.x; y0 = e.y }
+        if (super.onInterceptTouchEvent(e)) return true
+        // Without this, an up or down move over a slider would count as a tap on it whenever there is nothing to scroll.
+        return e.actionMasked == MotionEvent.ACTION_MOVE && abs(e.y - y0) > slop && abs(e.y - y0) > abs(e.x - x0)
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) { super.onLayout(changed, l, t, r, b); if (spot > 0) { scrollTo(0, spot); spot = 0 } }
+}
+
+/** A panel that always has the same height. Its top strip can be pulled down to close it. */
+@SuppressLint("ViewConstructor")
+class Sheet(c: Context, private val tall: () -> Int, private val close: () -> Unit) : LinearLayout(c) {
+    private var x0 = 0f; private var y0 = 0f; private var strip = false; private var pulling = false; private val slop = ViewConfiguration.get(c).scaledTouchSlop
+    var scroll: Roll? = null; set(v) { field = v; v?.setOnScrollChangeListener { _, _, _, _, _ -> invalidate() } }
+    /** While a slider is dragged, everything else steps back. */
+    var faint = false; set(v) { field = v; invalidate() }
+    private val grip = Paint(Paint.ANTI_ALIAS_FLAG)
     init { orientation = VERTICAL; isClickable = true; setWillNotDraw(false) }
-    override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(limit(), MeasureSpec.AT_MOST))
-    override fun onDraw(c: Canvas) { val d = resources.displayMetrics.density; c.drawRoundRect(width / 2f - 20 * d, 7 * d, width / 2f + 20 * d, 11 * d, 2 * d, 2 * d, grip) }
+    override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, MeasureSpec.makeMeasureSpec(tall(), MeasureSpec.EXACTLY))
+    override fun onDraw(c: Canvas) { val d = resources.displayMetrics.density; grip.color = Color.argb(140, 255, 255, 255); c.drawRoundRect(width / 2f - 20 * d, 7 * d, width / 2f + 20 * d, 11 * d, 2 * d, 2 * d, grip) }
+    /** A thin bar at the edge shows how much more there is above and below. */
+    override fun dispatchDraw(c: Canvas) {
+        super.dispatchDraw(c)
+        val s = scroll ?: return; val all = s.getChildAt(0)?.height ?: return
+        if (all <= s.height) return
+        val d = resources.displayMetrics.density; val h = s.height.toFloat() * s.height / all; val y = s.top + s.scrollY.toFloat() * s.height / all
+        grip.color = Color.argb(if (faint) 20 else 178, 255, 255, 255); c.drawRoundRect(width - 8 * d, y, width - 4 * d, y + h, 2 * d, 2 * d, grip)
+    }
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; pulling = false }
-            MotionEvent.ACTION_MOVE -> { val dy = e.rawY - y0; if (dy > slop && dy > 1.5f * abs(e.rawX - x0) && scroll?.canScrollVertically(-1) != true) { pulling = true; return true } }
+            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; pulling = false; strip = e.y < (scroll?.top ?: height) }
+            MotionEvent.ACTION_MOVE -> { val dy = e.rawY - y0; if (strip && dy > slop && dy > 1.5f * abs(e.rawX - x0)) { pulling = true; return true } }
         }
         return false
     }
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; pulling = false }
-            MotionEvent.ACTION_MOVE -> { if (!pulling && e.rawY - y0 > slop) pulling = true; if (pulling) translationY = maxOf(0f, e.rawY - y0) }
+            MotionEvent.ACTION_MOVE -> { if (strip && !pulling && e.rawY - y0 > slop) pulling = true; if (pulling) translationY = maxOf(0f, e.rawY - y0) }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val far = e.rawY - y0 > 60 * resources.displayMetrics.density && e.actionMasked == MotionEvent.ACTION_UP; if (pulling && far) close() else animate().translationY(0f).setDuration(120).start(); pulling = false }
+                val far = e.rawY - y0 > 60 * resources.displayMetrics.density && e.actionMasked == MotionEvent.ACTION_UP; if (pulling && far) close() else if (pulling) animate().translationY(0f).setDuration(120).start(); pulling = false }
         }
         return true
     }

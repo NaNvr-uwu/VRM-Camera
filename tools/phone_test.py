@@ -27,6 +27,7 @@ NAMES = {
     14: 'Room light: Off, Simple and Dynamic change the avatar as they should',
     15: 'The heat test runs through and puts everything back',
     16: 'Change the avatar of an open file and choose whether adjustments stay',
+    17: 'Every panel has the same size, and its list scrolls without moving a slider',
 }
 say = functools.partial(print, flush=True)
 
@@ -893,6 +894,62 @@ def test16():
     use('Avatar 1', home)
     need(size_of('Avatar 1', home) == first, 'the other avatar changed too', 'the other avatar did not change')
     return 'avatar changed in the preview, adjustments kept only when wanted'
+
+
+def test17():
+    """Opens every tab of every panel and checks that the panel never changes its size. Then scrolls the longest list with a finger that starts on a slider. Checks that the last slider comes into view, that no slider moves and that the panel stays open."""
+    start(demo=True, wait=3)
+    home = ready()
+    parts = {'Fit': ('Position', 'Eyes', 'Mouth', 'Ears'), 'Face': ('Brows', 'Eyes', 'Mouth', 'Moods'), 'Light': ('Room', 'Colour', 'Shading', 'Edges'),
+             'Settings': ('Video', 'Tracking', 'Live', 'More'), 'Camera tools': ('Look', 'Focus'), 'Avatar: *': ('Avatars',)}
+    tops = {}
+    for button, names in parts.items():
+        doing(f'opening every tab of {button.strip(": *")}')
+        tap(button, home)
+        nodes = wait_for(names[0], 'Close')
+        for name in names:
+            if name != 'Avatars':
+                tap(name, nodes, pause=.7)
+                nodes = wait_for(name, 'Close')
+            tops[f'{button.strip(": *")}, {name}'] = look('Close', nodes)['box'][1]  # the panel stands on a fixed line, so its top tells its height
+        if button in ('Settings', 'Camera tools', 'Avatar: *'):
+            picture(f'17-{button.strip(": *").lower().replace(" ", "-")}')
+        tap('Close', nodes)
+    say(f'Top of the panels: {tops}')
+    need(len(set(tops.values())) == 1, f'the panels have different sizes: {tops}', f'all {len(tops)} tabs have the same size')
+
+    def numbers(nodes):
+        return {n['content-desc']: n['text'] for n in nodes if n['content-desc'].endswith(', exact number')}
+
+    def swipe(name, nodes, way):
+        """Moves the finger up (-1) or down (1), starting on this slider, away from its knob so that a wrong tap would show."""
+        a, b, c, d = look(name, nodes, 'SeekBar')['box']
+        x, y = a + (c - a) // 5, (b + d) // 2
+        shell(f'input swipe {x} {y} {x + 8} {y + way * 260} 500'); time.sleep(2)
+
+    doing('scrolling the list of Face, Mouth')
+    tap('Face', home)
+    tap('Mouth', wait_for('Mouth', 'Close'))
+    first = wait_for('Mouth open', 'Close'); picture('17a-top-of-the-list')
+    need(not look('Upper lip', first), 'the list is not longer than the panel, so scrolling cannot be tested')
+    swipe('Frown', first, -1)
+    end = screen(); picture('17b-end-of-the-list')
+    need(look('Upper lip', end) and look('Close', end), 'the last slider did not come into view', 'the last slider comes into view')
+    swipe('Frown', end, 1)
+    back = screen()
+    need(look('Mouth open', back) and look('Close', back), 'the list did not scroll back', 'the list scrolls back')
+    swipe('Mouth open', back, 1)  # already at the top: this must not close the panel
+    top = screen()
+    need(look('Close', top), 'the panel closed while scrolling', 'the panel stays open at the top of the list')
+    before, after = {**numbers(first), **numbers(end)}, {**numbers(end), **numbers(top)}
+    need(len(before) == 5 and before == after, f'scrolling moved a slider: {before} before, {after} after', 'no slider moved')
+    doing('swiping over a slider in a short list')
+    tap('Eyes', top)
+    first = wait_for('Blink', 'Close')
+    swipe('Squint', first, -1); swipe('Blink', first, 1)
+    after = screen()
+    need(look('Close', after) and numbers(after) == numbers(first), f'swiping moved a slider: {numbers(first)} before, {numbers(after)} after', 'no slider moved in a short list either')
+    return f'{len(tops)} tabs with one size, scrolling moves no slider'
 
 
 # ---------- running and reporting ----------

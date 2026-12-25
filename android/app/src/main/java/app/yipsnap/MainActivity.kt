@@ -216,7 +216,7 @@ class MainActivity : ComponentActivity() {
             addView(LinearLayout(context).apply { addView(pill("Back to camera") { leaveClip() }, LinearLayout.LayoutParams(0, dp(48), 1f)); addView(View(context), dp(10), 1); saveButton = pill("Save video", true) { clipButton() }; addView(saveButton, LinearLayout.LayoutParams(0, dp(48), 1f)) }) }
         tabRow = LinearLayout(this).apply { setPadding(dp(8), 0, dp(8), 0) }; quietOnes += tabRow
         dock.addView(mainRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }); dock.addView(clipRow, LinearLayout.LayoutParams(-1, -2)); dock.addView(tabRow, LinearLayout.LayoutParams(-1, dp(62)))
-        sheet = Sheet(this, { (stage.height * .5f).toInt().coerceAtLeast(dp(200)) }) { open("") }.apply { visibility = View.GONE; setPadding(dp(12), dp(14), dp(6), dp(8)) }
+        sheet = Sheet(this, { minOf(dp(250), maxOf(stage.height / 2, dp(200))) }) { open("") }.apply { visibility = View.GONE; setPadding(dp(12), dp(14), dp(6), dp(8)) }
         sheet.addOnLayoutChangeListener { _, _, t, _, _, _, _, _, _ -> stage.cover = if (opened.isEmpty()) 0 else t }
         // the wait while a file is opened or saved
         cancel = pill("Cancel") { if (editing && working) clipButton() }
@@ -300,7 +300,7 @@ class MainActivity : ComponentActivity() {
 
     private fun open(k: String) {
         if (k == opened) return
-        val before = opened; opened = k
+        val before = opened; opened = k; sheet.scroll = null
         currentFocus?.let { it.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0) }
         sheet.animate().cancel()
         if (k.isEmpty()) { stage.cover = 0; sheet.visibility = View.GONE; sheet.translationY = 0f }
@@ -323,9 +323,10 @@ class MainActivity : ComponentActivity() {
         if (opened.isEmpty() || !::sheet.isInitialized) return
         rebuilding = true; sheet.removeAllViews(); rebuilding = false; sheet.background = Style.box(Style.glass, dp(24).toFloat(), Color.argb(45, 255, 255, 255), dp(1)).let { (it as android.graphics.drawable.RippleDrawable).getDrawable(0) }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val scroll = ScrollView(this).apply { addView(body); isVerticalScrollBarEnabled = false }; sheet.scroll = scroll
+        val place = opened + (tabs[opened] ?: panels[opened]?.keys?.first() ?: ""); val scroll = Roll(this, place, sheet.scroll?.spotFor(place) ?: 0).apply { addView(body) }; sheet.scroll = scroll; sheet.faint = false
+        var foot = "" // stays below the list, however far it is scrolled
         fun close() = head.addView(iconButton(Icon.CLOSE, "Close") { open("") }, dp(40), dp(44))
-        if (opened == "av") { head.addView(label("Avatars", 18f, 600).shadowed(), LinearLayout.LayoutParams(0, -2, 1f)); close(); avatarGrid(body) }
+        if (opened == "av") { head.addView(label("Avatars", 18f, 600).shadowed(), LinearLayout.LayoutParams(0, -2, 1f)); close(); avatarGrid(body); foot = "Hold an avatar to replace, copy, rename or remove" }
         else {
             val kinds = panels.getValue(opened); val tab = tabs.getOrPut(opened) { kinds.keys.first() }; val keys = kinds.getValue(tab)
             val names = LinearLayout(this)
@@ -334,12 +335,13 @@ class MainActivity : ComponentActivity() {
             head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names) }, LinearLayout.LayoutParams(0, -2, 1f))
             if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; keep(s); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
-            if (opened == "cam") body.addView(label(if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2))
-            if (opened == "set" || opened == "cam") options(tab, body, head)
-            for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") body.addView(label(if (editing) "Only for this ${fileKind()}" else "Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
+            if (opened == "cam") foot = if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp."
+            if (opened == "set" || opened == "cam") options(tab, body)
+            for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), body), LinearLayout.LayoutParams(-1, dp(44)))
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (editing) "Only for this ${fileKind()}" else "Saved for ${a.name}" }
         }
-        sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (foot.isNotEmpty()) sheet.addView(label(foot, 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), dp(3), dp(6), 0) }, LinearLayout.LayoutParams(-1, -2))
     }
 
     /** Three buttons that choose how the avatar takes on the light of the room, with a line on what the chosen one does. */
@@ -366,7 +368,7 @@ class MainActivity : ComponentActivity() {
         }.apply()
     }
 
-    private fun sliderRow(s: Slider, head: View, body: LinearLayout): View {
+    private fun sliderRow(s: Slider, body: LinearLayout): View {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0) }
         val b = bar(s.name).apply { max = ((s.to - s.from) / s.step).toInt() }
         val n = EditText(this).apply { textSize = 16f; setTextColor(-1); typeface = Style.letters(context, 500); gravity = Gravity.CENTER; setSingleLine(); setSelectAllOnFocus(true); setPadding(0, 0, 0, 0); contentDescription = "${s.name}, exact number"
@@ -374,7 +376,8 @@ class MainActivity : ComponentActivity() {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or (if (s.from < 0) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0) or (if (s.step < 1) android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) }
         fun put() { val v = Settings[s.key]; b.progress = Math.round((v - s.from) / s.step); val r = Math.round(v * 10) / 10f; n.setText(if (r == Math.round(r).toFloat()) "${Math.round(r)}" else "$r") }
         fun fade(on: Boolean) { // while a slider moves, only that slider stays in view
-            sheet.background.alpha = if (on) 18 else 255; head.animate().alpha(if (on) .1f else 1f).setDuration(150).start()
+            sheet.background.alpha = if (on) 18 else 255; sheet.faint = on
+            for (i in 0 until sheet.childCount) { val v = sheet.getChildAt(i); if (v !== sheet.scroll) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
             for (i in 0 until body.childCount) { val v = body.getChildAt(i); if (v !== row) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
             row.background = if (on) android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(160, 24, 16, 20)); cornerRadius = dp(14).toFloat() } else null }
         b.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -389,7 +392,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- settings ----------
-    private fun options(tab: String, body: LinearLayout, head: View) {
+    private fun options(tab: String, body: LinearLayout) {
         fun row(name: String, note: String, end: View?, act: () -> Unit) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52); setPadding(dp(6), dp(4), dp(8), dp(4)); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat()); setOnClickListener { act() }
             addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(name, 15f).shadowed()); if (note.isNotEmpty()) addView(label(note, 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f)); if (end != null) addView(end) }.also { body.addView(it) }
         fun toggle(name: String, note: String, on: Boolean, act: () -> Unit) { row(name, note, Knob(this, on).apply { layoutParams = LinearLayout.LayoutParams(dp(50), dp(30)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) { act(); fill() }.contentDescription = "$name, ${if (on) "on" else "off"}" }
@@ -409,7 +412,7 @@ class MainActivity : ComponentActivity() {
             "Focus" -> {
                 if (camera.canFocus) {
                     toggle("Automatic focus", "Follows what is in front of the camera", camera.auto) { camera.focusByItself(!camera.auto); keepSlider("distance") }
-                    if (!camera.auto) body.addView(sliderRow(Settings.find("distance"), head, body), LinearLayout.LayoutParams(-1, dp(44)))
+                    if (!camera.auto) body.addView(sliderRow(Settings.find("distance"), body), LinearLayout.LayoutParams(-1, dp(44)))
                 }
                 toggle("Lock focus and exposure", "Nothing shifts while you record", camera.locked) { ring.forget(); if (camera.locked) camera.letGo() else camera.freeze() }
             }
@@ -453,7 +456,6 @@ class MainActivity : ComponentActivity() {
             addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
                 addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
                 addView(label(it.name, 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }) }, LinearLayout.LayoutParams(0, -2, 1f)) } })
-        body.addView(label("Hold an avatar to replace its file, copy settings, rename or remove it.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(4)) })
         files.execute { avatars.toList().forEach { preview(it.id, null) } }
     }
 
