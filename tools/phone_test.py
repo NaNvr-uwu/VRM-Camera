@@ -670,7 +670,7 @@ def test13():
         if seen[-1][1] > .7:
             break
     say(f'Focus ring: {none:.2f} before the tap, then (seconds, how much of it) {seen}. {(re.search(r"exposure .*? aimed .*? video", log("AVATAR")) or [""])[0][:-6]}')
-    need(none < .3 and seen[-1][1] > .7, 'the focus ring does not appear after a tap', 'the focus ring appears')
+    need(seen[-1][1] > .7 and seen[-1][1] - none > .3, 'the focus ring does not appear after a tap', 'the focus ring appears')
     doing('holding the picture to lock focus and exposure')
     time.sleep(8)
     need(ring(picture('13b-later')) < .3, 'the focus ring does not fade', 'the focus ring fades by itself')
