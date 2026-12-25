@@ -18,11 +18,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import java.io.File
 import kotlin.math.abs
 
@@ -99,6 +101,42 @@ class RecordButton(c: Context) : View(c) {
     }
     override fun drawableStateChanged() { super.drawableStateChanged(); alpha = if (!isEnabled) .45f else if (isPressed) .75f else 1f }
     override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+}
+
+/** The record button while a video is made: Pause and Stop side by side, or Resume and Save while it is paused. */
+@SuppressLint("ViewConstructor")
+class PauseButtons(c: Context, letters: Typeface, private val left: () -> Unit, private val right: () -> Unit) : LinearLayout(c) {
+    private val d = resources.displayMetrics.density
+    private val halves = List(2) { n -> TextView(c).apply { textSize = 13f; setTextColor(-1); typeface = letters; gravity = Gravity.CENTER; maxLines = 1; isFocusable = true
+        setPadding(0, (11 * d).toInt(), 0, (8 * d).toInt()); compoundDrawablePadding = (3 * d).toInt(); background = Style.box(Color.TRANSPARENT, 34 * d); setOnClickListener { if (n == 0) left() else right() } } }
+    var paused = true; set(v) {
+        if (field == v) return
+        field = v
+        for ((n, h) in halves.withIndex()) { h.text = if (n == 0) (if (v) "Resume" else "Pause") else if (v) "Save" else "Stop"; h.setCompoundDrawables(null, Sign(if (n == 0) (if (v) 1 else 0) else if (v) 3 else 2).apply { setBounds(0, 0, (24 * d).toInt(), (24 * d).toInt()) }, null, null) }
+    }
+    init {
+        background = GradientDrawable().apply { setColor(Style.firm); cornerRadius = 36 * d; setStroke((2 * d).toInt(), -1) }
+        addView(halves[0], LayoutParams(0, -1, 1f)); addView(View(c).apply { setBackgroundColor(Color.argb(90, 255, 255, 255)) }, LayoutParams((1.5f * d).toInt(), -1)); addView(halves[1], LayoutParams(0, -1, 1f)); paused = false
+    }
+
+    /** 0 pause, 1 record, 2 stop, 3 done, on a 24 by 24 field. */
+    private class Sign(private val kind: Int) : Drawable() {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun draw(c: Canvas) {
+            val k = bounds.width() / 24f; c.save(); c.translate(bounds.left.toFloat(), bounds.top.toFloat()); c.scale(k, k)
+            p.style = Paint.Style.FILL; p.color = if (kind == 1 || kind == 2) Color.rgb(238, 36, 52) else -1
+            when (kind) {
+                0 -> { c.drawRect(3f, 1f, 9f, 23f, p); c.drawRect(15f, 1f, 21f, 23f, p) }
+                1 -> c.drawCircle(12f, 12f, 11.5f, p)
+                2 -> c.drawRoundRect(1f, 1f, 23f, 23f, 6f, 6f, p)
+                else -> { p.style = Paint.Style.STROKE; p.strokeWidth = 3f; p.strokeCap = Paint.Cap.ROUND; p.strokeJoin = Paint.Join.ROUND; c.drawPath(Path().apply { moveTo(5f, 12.5f); lineTo(10f, 17.5f); lineTo(19.5f, 7f) }, p) }
+            }
+            c.restore()
+        }
+        override fun setAlpha(a: Int) {}
+        override fun setColorFilter(f: ColorFilter?) {}
+        @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+    }
 }
 
 /** Shows where the camera focuses, with a sun beside it that slides up and down for a brighter or darker picture. */

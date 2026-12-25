@@ -29,6 +29,7 @@ NAMES = {
     16: 'Change the avatar of an open file and choose whether adjustments stay',
     17: 'Every panel has the same size, and its list scrolls without moving a slider',
     18: 'Zoom with the slider, also while recording',
+    19: 'Pause a recording, change things and go on in the same video',
 }
 say = functools.partial(print, flush=True)
 
@@ -1019,6 +1020,71 @@ def test18():
     need(zoom()[1] == 1, f'the other camera does not start at 1x: {zoom()}', 'the other camera starts at 1x')
     tap('Switch camera', wait_for('Switch camera')); time.sleep(4)
     return f'slider, sign and recording work; likeness {match}'
+
+
+def test19():
+    """Records, pauses, changes the camera and the avatar's size, cancels one countdown, goes on, pauses once more and saves. Checks that the buttons change as they should, that the clock waits, that all of it is one video without the pauses, with sound that stays together with the picture, and that the app asks whether to keep the size."""
+    from check_video import check, shows_test_head, times
+    import numpy as np
+    def shown(nodes):
+        """The time on the clock, in seconds, and whether it says Paused."""
+        for n in nodes:
+            m = re.fullmatch(r'(Paused|●)\s+(\d+):(\d\d)( .*)?', n['text'])
+            if m: return int(m[2]) * 60 + int(m[3]), m[1] == 'Paused'
+        raise Wrong('the clock is not on the screen')
+    start(demo=True, wait=0)
+    home = ready()
+    tap('Video', home)
+    old = size_of('Avatar 1', home) if look('Avatar: Avatar 1. Change', home) else (use('Avatar 1', home), size_of('Avatar 1', home))[1]
+    new = 150 if old != 150 else 145
+    before = videos()
+    doing('recording and pausing')
+    tap('Record', wait_for('Record')); time.sleep(4)
+    nodes = wait_for('Pause', 'Stop'); picture('19a-recording')
+    need(not look('Record', nodes) and not look('Fit', nodes), 'other buttons show while recording', 'Pause and Stop take the place of the record button')
+    tap('Pause', nodes); began = time.time()
+    nodes = wait_for('Resume', 'Save', 'Switch camera', 'Camera tools', 'Avatar: *', 'Fit', 'Settings'); picture('19b-paused')
+    need(not look('Your gallery', nodes) and not look('Picture', nodes) and not look('Stop', nodes), 'the gallery, the switch or Stop shows during a pause', 'Resume, Save and the tools show')
+    held, still = shown(nodes); need(still and held >= 3, f'the clock does not say that the video is paused: {held} s')
+    doing('changing things during the pause')
+    tap('Switch camera', nodes, pause=5)
+    tap('Fit', nodes); panel = wait_for('Only for this video', 'Size, exact number', 'Close')
+    type_size(new, panel); shell('input keyevent 66'); time.sleep(2); tap('Close', panel)
+    tap('Settings', nodes); panel = wait_for('Stays the same for the whole clip', 'Close'); picture('19c-settings')
+    need(sum(n['text'] == 'Stays the same for the whole clip' for n in panel) == 2, 'quality and sound are not locked during the pause', 'quality and sound are locked'); tap('Close', panel)
+    doing('cancelling the countdown')
+    tap('Timer: off', nodes); nodes = wait_for('Timer: 3 seconds', 'Resume'); tap('Timer: 3 seconds', nodes); nodes = wait_for('Timer: 10 seconds', 'Resume')
+    tap('Resume', nodes, pause=0); picture('19d-countdown'); tap('Cancel', wait_for('Cancel', seconds=8))
+    nodes = wait_for('Resume', 'Save', 'Timer: 10 seconds')
+    need(shown(nodes) == (held, True), f'the clock did not wait: {held} s before, now {shown(nodes)}', 'the clock waited, and cancelling keeps the video paused')
+    doing('going on')
+    tap('Timer: 10 seconds', nodes); tap('Resume', wait_for('Timer: off', 'Resume')); away = time.time() - began
+    time.sleep(4); nodes = wait_for('Pause', 'Stop'); picture('19e-going-on')
+    more, still = shown(nodes); need(not still and held < more < held + 25, f'the clock went on wrongly: {held} s, then {more} s')
+    tap('Pause', nodes); nodes = wait_for('Resume', 'Save'); total, _ = shown(nodes); time.sleep(4)
+    doing('saving')
+    tap('Save', nodes)
+    nodes = wait_for('Video saved', 'Keep for Avatar 1', 'Only this video', seconds=40); picture('19f-question')
+    need(any(n['text'].endswith('You changed Size.') for n in nodes), 'the question does not say what was changed', 'the app asks and says what was changed')
+    tap('Only this video', nodes)
+    home = wait_for('Record', 'Your gallery', 'Fit')
+    need(size_of('Avatar 1', home) == old, 'the size was kept although it was only for this video', 'the saved size did not change')
+    need(len(made := [v for v in videos() if v not in before]) == 1, f'there should be one new video, but there are {len(made)}', 'it is one video')
+    doing('looking inside the video')
+    path = fetch(made[0], '/tmp/paused.mp4'); frames = check(path, 6); pictures, sound = times(path, 'video'), times(path, 'audio')
+    say(f'The clock said {total} s, the video lasts {pictures[-1]:.1f} s and its sound {sound[-1]:.1f} s; the first pause took {away:.0f} s')
+    need(abs(pictures[-1] - total) < 2.5, 'the video is not as long as the clock said', 'the pauses are not in the video')
+    need(abs(sound[-1] - pictures[-1]) < 1, 'sound and picture do not end together', 'sound and picture end together')
+    gap = lambda t: max(b - a for a, b in zip(t, t[1:]))
+    say(f'Longest wait between two pictures: {gap(pictures):.2f} s, between two pieces of sound: {gap(sound):.2f} s')
+    need(gap(pictures) < 1.2 and gap(sound) < .3, 'there is a hole in the video', 'there is no hole in the video')
+    n = len(frames); early, late = frames[n // 5], frames[-n // 6]
+    keep(early, '19g-video-before'); keep(late, '19h-video-after')
+    need(early.size == late.size and shows_test_head(early) and shows_test_head(late), 'the avatar is missing in the video', 'the avatar is there before and after the pause')
+    far = float(np.abs(np.asarray(early.convert('L'), float) - np.asarray(late.convert('L'), float)).mean()); say(f'Difference between before and after the pause: {far:.0f}')
+    need(far > 12, 'the other camera is not in the video', 'the other camera is in the same video')
+    tap('Switch camera', wait_for('Switch camera')); time.sleep(3)
+    return f'one video of {pictures[-1]:.0f} s, without {away:.0f} s of pause'
 
 
 # ---------- running and reporting ----------

@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
             f.head = M4.move(M4.mul(M4.rotY(.3f * sin(t)), M4.rotZ(.12f * sin(t * 1.3f))), 0f, -3f, -60f)
             f.raw = mapOf("jawOpen" to .35f + .3f * sin(t * 3), "mouthSmileLeft" to .6f, "mouthSmileRight" to .6f)
         }
+        newest = f.taken; newestFront = f.mirror
         val r = f.raw
         if (r != null && f.head != null && f.mirror && !demo && Face.learn) Face.habits.watch(r, f.head!!) // the front camera shows the owner
         if (r != null && f.head != null) { latest = r; if (taking) synchronized(takes) { takes += r } }
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var sheet: Sheet
     private lateinit var page: FrameLayout
     private lateinit var recordButton: RecordButton
+    private lateinit var pauseButtons: PauseButtons
     private lateinit var galleryButton: VideosButton
     private lateinit var modes: LinearLayout
     private lateinit var flip: android.widget.ImageView
@@ -154,6 +156,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var place: SeekBar
     private lateinit var stills: LinearLayout
     private val quietOnes = ArrayList<View>() // everything that steps aside while recording
+    private val awayOnes = ArrayList<View>() // and what also stays away while the recording is paused
     private var saving = false
     private var insetTop = 0; private var insetBottom = 0
     private fun dp(x: Number) = (x.toFloat() * resources.displayMetrics.density).toInt()
@@ -186,9 +189,10 @@ class MainActivity : ComponentActivity() {
         shade = View(this).apply { background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.TRANSPARENT, Color.argb(150, 20, 10, 14), Color.argb(215, 20, 10, 14))) }
         dock = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false }
         // gallery, record, avatar, and the switch for what the round button does
-        recordButton = RecordButton(this).apply { setOnClickListener { if (count > 0) stopCount() else if (stage.recorder != null) stop() else if (!starting && !snapping && current == null) when (mode) { 0 -> wantRecording(); 1 -> wantPicture(); else -> wantFile() } } }
+        recordButton = RecordButton(this).apply { setOnClickListener { if (count > 0) stopCount() else if (!starting && stage.recorder == null && !snapping && current == null) when (mode) { 0 -> wantRecording(); 1 -> wantPicture(); else -> wantFile() } } }
+        pauseButtons = PauseButtons(this, Style.letters(this, 600), { if (paused) wantMore() else pause() }) { stop() }
         galleryButton = VideosButton(this).apply { contentDescription = "Your gallery"; setOnClickListener { galleryPage(); refreshPage() } }
-        fun chooser() = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) pick.launch(arrayOf("*/*")) else open(if (opened == "av") "" else "av") } }
+        fun chooser() = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) browse { pick.launch(arrayOf("*/*")) } else open(if (opened == "av") "" else "av") } }
         fun nameBelow() = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         avatarButton = chooser(); avatarName = nameBelow(); fileAvatar = chooser(); fileAvatarName = nameBelow()
         flip = iconButton(Icon.FLIP, "Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
@@ -202,10 +206,12 @@ class MainActivity : ComponentActivity() {
         mainRow = FrameLayout(this).apply { clipChildren = false; clipToPadding = false
             addView(left, FrameLayout.LayoutParams(dp(74), -2, Gravity.START).apply { marginStart = dp(side) }); addView(right, FrameLayout.LayoutParams(dp(92), -2, Gravity.END).apply { marginEnd = dp((side - 12).coerceAtLeast(0f)) })
             addView(recordButton, FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(44) })
+            // As wide as fits between the avatar button and its mirror image.
+            addView(pauseButtons, FrameLayout.LayoutParams(dp((wide - 2 * ((side - 12).coerceAtLeast(0f) + 80) - 8).coerceAtMost(176f)), dp(72), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(47) })
             addView(modes, FrameLayout.LayoutParams(dp(240), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = dp(153) })
             addView(flip, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginStart = dp((wide * .086f).coerceIn(25f, 33f) + 22) })
             addView(tools, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { marginEnd = dp((wide * .086f).coerceIn(25f, 33f) + 22) }) }
-        quietOnes += listOf(left, right, flip, tools, modes)
+        quietOnes += listOf(left, right, flip, tools, modes); awayOnes += listOf(left, modes)
         // a clip instead of the camera
         stills = LinearLayout(this).apply { background = Style.box(Style.firm, dp(12).toFloat(), -1, dp(2)); setPadding(dp(2), dp(2), dp(2), dp(2)); clipToOutline = true; outlineProvider = Style.round(dp(13).toFloat()) }
         place = bar("Moment in the video").apply { setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -271,19 +277,22 @@ class MainActivity : ComponentActivity() {
 
     /** Shows what belongs to the moment: camera, countdown, recording, clip or work in progress. */
     private fun paint() {
-        val rec = stage.recorder != null; val busy = count > 0 || starting || rec || saving || coaching
-        dock.visibility = if (working) View.GONE else View.VISIBLE; shade.visibility = if (rec || count > 0) View.GONE else View.VISIBLE
+        val rec = stage.recorder != null; val still = paused; val busy = count > 0 || starting || rec && !still || saving || coaching
+        dock.visibility = if (working) View.GONE else View.VISIBLE; shade.visibility = if (rec && !still || count > 0) View.GONE else View.VISIBLE
         waiting.visibility = if (working) View.VISIBLE else View.GONE; circle.turning = working && circle.part < 0
         mainRow.visibility = if (editing) View.GONE else if (opened.isEmpty()) View.VISIBLE else View.INVISIBLE
         clipRow.visibility = if (!editing) View.GONE else if (opened.isEmpty()) View.VISIBLE else View.INVISIBLE
-        for (v in quietOnes) v.visibility = if (busy) View.INVISIBLE else View.VISIBLE
+        for (v in quietOnes) v.visibility = if (busy || still && v in awayOnes) View.INVISIBLE else View.VISIBLE
         for (v in arrayOf(flip, tools)) { v.isEnabled = mode < 2; v.imageAlpha = if (mode < 2) 255 else 82 } // no camera is used to open a file, but nothing moves
         if (!aiming()) dropAim() else if (camera.locked && ring.visibility != View.VISIBLE) { ring.again(); zoomBar.show(true) }
-        camera.recording = rec || starting; showZoom()
+        camera.recording = rec && !still || starting; showZoom()
         for (i in 0 until modes.childCount) (modes.getChildAt(i) as TextView).apply { isSelected = i == mode; setTextColor(if (i == mode) Style.dark else Color.argb(224, 255, 255, 255)); background = Style.box(if (i == mode) Style.accent else Color.TRANSPARENT, dp(19).toFloat()) }
         for (v in arrayOf(stills, place)) v.visibility = if (photo != null) View.GONE else View.VISIBLE
         saveButton.text = if (photo != null) "Save picture" else "Save video"
-        recordButton.visibility = if (coaching) View.INVISIBLE else View.VISIBLE
+        // While a video is made, the round button is two: Pause and Stop, then Resume and Save.
+        val two = current != null && rec && count == 0 && !starting
+        pauseButtons.visibility = if (two) View.VISIBLE else View.INVISIBLE; pauseButtons.paused = still
+        recordButton.visibility = if (coaching || two) View.INVISIBLE else View.VISIBLE
         recordButton.mode = mode; recordButton.running = rec || count > 0; recordButton.isEnabled = !starting && !saving && !snapping; recordButton.contentDescription = if (count > 0) "Cancel" else if (rec) "Stop" else listOf("Record", "Take a picture", "Open a file")[mode]
         tabRow.removeAllViews()
         for ((k, d, name) in listOf(Triple("fit", Icon.FIT, "Fit"), Triple("face", Icon.FACE, "Face"), Triple("light", Icon.LIGHT, "Light"), Triple("timer", Icon.TIMER, "Timer"), Triple("set", Icon.SET, "Settings"))) {
@@ -293,7 +302,7 @@ class MainActivity : ComponentActivity() {
             tabRow.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; isFocusable = true; background = Style.box(if (on) Style.strong else Color.TRANSPARENT, dp(16).toFloat()); isSelected = on
                 contentDescription = if (k == "timer") "Timer: ${if (wait == 0) "off" else "$wait seconds"}" else name; asButton()
                 addView(pic, LinearLayout.LayoutParams(dp(48), dp(30))); addView(label(name, 13f).apply { gravity = Gravity.CENTER; if (!on) shadowed(); maxLines = 1; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
-                setOnClickListener { if (k == "timer") { val n = when (wait) { 0 -> 3; 3 -> 10; else -> 0 }; prefs.edit().putInt("wait", n).apply(); say(if (n == 0) "Timer off" else if (editing || mode == 2) "Timer: $n seconds, for the camera" else if (mode == 1) "The picture is taken after $n seconds" else "Recording starts after $n seconds", 1800); paint() } else open(if (on) "" else k) }
+                setOnClickListener { if (k == "timer") { val n = when (wait) { 0 -> 3; 3 -> 10; else -> 0 }; prefs.edit().putInt("wait", n).apply(); say(if (n == 0) "Timer off" else if (editing || mode == 2) "Timer: $n seconds, for the camera" else if (mode == 1) "The picture is taken after $n seconds" else if (paused) "Recording goes on after $n seconds" else "Recording starts after $n seconds", 1800); paint() } else open(if (on) "" else k) }
             }, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = dp(1); marginEnd = dp(1) })
         }
     }
@@ -306,7 +315,7 @@ class MainActivity : ComponentActivity() {
     /** The small sign with the zoom, shown while the slider is not. */
     private fun showZoom() { zoomBar.refresh(); val t = ZoomBar.name(camera.zoom); zoomSign.text = t; zoomSign.contentDescription = "Zoom $t, tap for 1x"; zoomSign.visibility = if (t != "1x" && zooming() && zoomBar.visibility != View.VISIBLE) View.VISIBLE else View.GONE }
     /** The camera has started, or its lens is about to change, which also ends a lock. */
-    private fun zoomed(change: Boolean) { if (change && ring.locked) { ring.hide(); if (zoomBar.visibility == View.VISIBLE) zoomBar.show(false) }; showZoom() }
+    private fun zoomed(change: Boolean) { if (change) fresh = SystemClock.elapsedRealtimeNanos(); if (change && ring.locked) { ring.hide(); if (zoomBar.visibility == View.VISIBLE) zoomBar.show(false) }; showZoom() }
     private fun dropAim() {
         zoomBar.hide()
         if (ring.visibility != View.VISIBLE) return
@@ -365,7 +374,7 @@ class MainActivity : ComponentActivity() {
             if (opened == "cam") foot = if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp."
             if (opened == "set" || opened == "cam") options(tab, body)
             for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), body), LinearLayout.LayoutParams(-1, dp(44)))
-            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (editing) "Only for this ${fileKind()}" else "Saved for ${a.name}" }
+            avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") foot = if (trial != null) "Only for this ${fileKind()}" else "Saved for ${a.name}" }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         if (foot.isNotEmpty()) sheet.addView(label(foot, 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), dp(3), dp(6), 0) }, LinearLayout.LayoutParams(-1, -2))
@@ -426,13 +435,18 @@ class MainActivity : ComponentActivity() {
         fun choice(name: String, note: String, now: String, act: () -> Unit) { row(name, note, label(now, 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { act(); fill() } }
         when (tab) {
             "Video" -> {
-                choice("Quality", "1080p looks sharper, 720p runs cooler", if (prefs.getBoolean("hd", false)) "1080p" else "720p") { prefs.edit().putBoolean("hd", !prefs.getBoolean("hd", false)).apply(); if (!editing) { stage.forgetFrames(); startCamera() } }
-                val kinds = arrayOf("Camera", "", "Natural"); choice("Sound", "", kinds[prefs.getInt("sound", 2)]) { prefs.edit().putInt("sound", 2 - prefs.getInt("sound", 2)).apply() }
+                val kinds = arrayOf("Camera", "", "Natural"); val hd = if (prefs.getBoolean("hd", false)) "1080p" else "720p"
+                if (stage.recorder != null) { // these two belong to the whole video
+                    for ((name, now) in listOf("Quality" to hd, "Sound" to kinds[prefs.getInt("sound", 2)])) { val r = row(name, "Stays the same for the whole clip", label(now, 15f, 600).shadowed()) { say("Can be changed after this clip.", 2000) }; r.alpha = .45f }
+                } else {
+                    choice("Quality", "1080p looks sharper, 720p runs cooler", hd) { prefs.edit().putBoolean("hd", !prefs.getBoolean("hd", false)).apply(); if (!editing) { stage.forgetFrames(); startCamera() } }
+                    choice("Sound", "", kinds[prefs.getInt("sound", 2)]) { prefs.edit().putInt("sound", 2 - prefs.getInt("sound", 2)).apply() }
+                }
                 toggle("Blur if my face is lost", "So nobody sees you by accident", stage.hideLost) { stage.hideLost = !stage.hideLost; prefs.edit().putBoolean("hide", stage.hideLost).apply(); clip?.markStills(stage.hideLost) }
             }
             "Tracking" -> {
                 toggle("Learn my face", "Adjusts to you while you use the app", Face.learn) { Face.learn = !Face.learn; prefs.edit().putBoolean("learn", Face.learn).apply() }
-                if (!editing) { row("Set relaxed face", "Look normally at the camera, then tap", null) { relax() }; row("Calibrate step by step", "For expressions that are hard to trigger", null) { coach() } }
+                if (!editing) { row("Set relaxed face", "Look normally at the camera, then tap", null) { relax() }; if (stage.recorder == null) row("Calibrate step by step", "For expressions that are hard to trigger", null) { coach() } }
                 row("Forget what it learned", "", null) { android.app.AlertDialog.Builder(this).setTitle("Start over?").setMessage("This forgets your learned range and your calibration. The app starts learning again straight away.").setNegativeButton("Cancel", null)
                     .setPositiveButton("Forget") { _, _ -> Face.habits.forget(); Face.calm = null; Face.most = emptyMap(); keep(); prefs.edit().remove("habits").apply(); say("Forgotten.", 1500) }.show() }
             }
@@ -447,7 +461,7 @@ class MainActivity : ComponentActivity() {
             "More" -> {
                 toggle("Show debug info", "Small numbers at the top of the picture", prefs.getBoolean("debug", false)) { prefs.edit().putBoolean("debug", !prefs.getBoolean("debug", false)).apply() }
                 row("Copy results", "To paste into a chat when something looks wrong", null) { copy() }
-                if (!editing) row("Heat test", "Takes about 9 minutes and finds out what warms up the phone", null) { heatTest(40) }
+                if (!editing && stage.recorder == null) row("Heat test", "Takes about 9 minutes and finds out what warms up the phone", null) { heatTest(40) }
                 row("Version ${packageManager.getPackageInfo(packageName, 0).versionName}", "Nothing leaves your phone: this app has no internet access", null) {}
             }
         }
@@ -478,7 +492,7 @@ class MainActivity : ComponentActivity() {
     private fun avatarGrid(body: LinearLayout) {
         class Item(val name: String, val face: android.graphics.Bitmap?, val icon: String, val on: Boolean, val hold: (() -> Unit)?, val act: () -> Unit)
         val list = avatars.map { a -> Item(a.name, faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
-            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { pick.launch(arrayOf("*/*")) }
+            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { browse { pick.launch(arrayOf("*/*")) } }
         for (four in list.chunked(4)) body.addView(LinearLayout(this).apply { for (i in 0..3) { val it = four.getOrNull(i)
             addView(if (it == null) View(context) else LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(3), dp(4), dp(3), dp(6))
                 addView(AvatarButton(context, false).apply { face = it.face; icon = Icon(it.icon, 0); ring = it.on; contentDescription = it.name + if (it.on) ", in use" else ""; setOnClickListener { _ -> it.act() }; it.hold?.let { h -> setOnLongClickListener { _ -> h(); true } } }, LinearLayout.LayoutParams(dp(68), dp(68)))
@@ -653,13 +667,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun say(t: String, ms: Long = 0) { message.text = t; message.visibility = if (t.isEmpty()) View.GONE else View.VISIBLE; quietUntil = SystemClock.uptimeMillis() + ms }
+    private fun showClock() {
+        val r = stage.recorder; clock.visibility = if (r == null) View.GONE else View.VISIBLE
+        if (r != null) clock.text = (if (r.paused) "Paused  " else "●  ") + time(r.seconds) + if (stage.easeOff) "   phone is hot" else ""
+    }
     private fun tick() {
         val s = stage.stats()
         val hot = getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
         stage.easeOff = hot
-        val since = stage.recorder?.let { (SystemClock.elapsedRealtime() - it.startedAt) / 1000 }
-        clock.visibility = if (since == null) View.GONE else View.VISIBLE
-        if (since != null) clock.text = "●  ${time(since)}" + if (hot) "   phone is hot" else ""
+        showClock()
         metrics.visibility = if (!editing && prefs.getBoolean("debug", false)) View.VISIBLE else View.GONE
         metrics.text = "${s.shown} pictures/s   ${s.tracked} updates/s   ${s.delay} ms delay   ${s.tracking} ms tracking" + if (hot) "   hot" else ""
         if (!coaching && SystemClock.uptimeMillis() > quietUntil) say(when {
@@ -667,7 +683,7 @@ class MainActivity : ComponentActivity() {
             problem.isNotEmpty() -> problem
             avatars.isEmpty() -> "Tap the round button to add your avatar's head file."
             page.visibility == View.VISIBLE -> ""
-            stage.recorder != null && s.shown == 0 -> ""
+            stage.recorder != null && !paused && s.shown == 0 -> ""
             s.shown == 0 -> "Starting the camera…"
             !s.face -> if (stage.hideLost) "No face found, picture hidden" else "No face found"
             else -> "" })
@@ -676,7 +692,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- recording ----------
-    private fun startCamera() { hideAim(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
+    private fun startCamera() { hideAim(); fresh = SystemClock.elapsedRealtimeNanos(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
     /** What the round button does: 0 records a video, 1 takes a picture, 2 opens a file. */
     private var mode = 0
     private fun choose(m: Int) {
@@ -697,6 +713,28 @@ class MainActivity : ComponentActivity() {
         stage.stopRecording(); saving = true; paint(); say("Saving…", 12_000)
         main.postDelayed({ if (current === r) ended(r, null, "saving took too long") }, 12_000) // never leave the button stuck
     }
+    /** The video being made is paused: everything can be adjusted, and it goes on in the same file. */
+    private val paused get() = current != null && stage.recorder?.paused == true
+    @Volatile private var newest = 0L; @Volatile private var newestFront = false // the latest picture: when it was taken, and by which camera
+    private var fresh = 0L // when the camera was last started or its lens changed; older pictures come from before
+    private fun pause() {
+        val r = current ?: return; if (r.paused || stage.recorder !== r) return
+        r.pause(); if (trial == null) trial = HashMap() // what is adjusted from here on counts for this video, until the user is asked
+        say(""); showClock(); paint()
+    }
+    private fun wantMore() { if (!paused || starting || count > 0) return; open(""); count = prefs.getInt("wait", 3); countDown { goOn(SystemClock.uptimeMillis() + 8000) } }
+    /** Goes on as soon as the chosen camera gives pictures and the chosen avatar is there, so that the video shows neither being changed. */
+    private fun goOn(until: Long) {
+        val r = current
+        if (r == null || stage.recorder !== r) { starting = false; paint(); return }
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (!changing && newest > fresh && newestFront == camera.front && now - newest < 700_000_000L) { r.resume(camera.front); starting = false; say(""); showClock(); paint(); return }
+        if (SystemClock.uptimeMillis() > until) { starting = false; paint(); say("The camera is not ready yet. Your clip is still paused.", 3000); return }
+        if (!starting) { starting = true; paint() }
+        main.postDelayed({ goOn(until) }, 60)
+    }
+    /** Looking for a file leaves the app, which would end the video. */
+    private fun browse(go: () -> Unit) { if (stage.recorder != null) say("Save your clip first, then choose a file.", 2500) else go() }
     private fun wantRecording() {
         if (coaching || editing) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ready(true) else askMic.launch(Manifest.permission.RECORD_AUDIO)
@@ -751,6 +789,8 @@ class MainActivity : ComponentActivity() {
     } catch (e: Exception) { "saved" }
     private fun ended(r: Recorder, uri: Uri?, problem: String?) {
         stage.stopRecording(); current = null; saving = false; listen()
+        val asks = avatars.map { it.id to adjusted(it.id) }.filter { it.second.isNotEmpty() }
+        if (trial != null && !editing) { trial = null; readSliders() }
         // If this phone's own encoder stays silent, use Android's built-in one from now on.
         if (r.silent) prefs.edit().putBoolean("soft", true).apply()
         paint()
@@ -759,6 +799,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) showGallery()
         if (intent.hasExtra("rounds")) { if (uri != null) kept++; main.postDelayed(::nextRound, 500) }
         say(if (uri == null) "The video could not be saved${problem?.let { ": $it" } ?: ""}." + (if (r.silent) " Please record again: the app will now use a different encoder." else " Please tap Settings, More, Copy results.") else "Saved to your gallery${problem?.let { ", but $it" } ?: "."}", if (problem == null) 2000 else 6000)
+        if (uri != null) askKeep(asks)
     }
 
     // ---------- live listening ----------
@@ -853,11 +894,13 @@ class MainActivity : ComponentActivity() {
     private fun leaveClip() { val lost = adjusted().isNotEmpty(); closeClip(); if (lost) say("Not saved. Your adjustments were dropped.", 2500) }
     /** The file is saved: closes the preview and, if sliders were moved, asks whether the avatar should keep them. */
     private fun savedClip(note: String) { val moved = adjusted(); val kind = fileKind(); closeClip(); say(note, 2500); if (moved.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(active, moved, kind) }
-    private fun wantKeep(id: String, moved: List<Pair<Slider, Float>>, kind: String) {
-        val name = avatars.find { it.id == id }?.name ?: return
+    /** Asks for one avatar after the other, because a paused video can show several. */
+    private fun askKeep(asks: List<Pair<String, List<Pair<Slider, Float>>>>) { if (asks.isNotEmpty() && !isFinishing && !isDestroyed) wantKeep(asks[0].first, asks[0].second, "video") { askKeep(asks.drop(1)) } }
+    private fun wantKeep(id: String, moved: List<Pair<Slider, Float>>, kind: String, then: () -> Unit = {}) {
+        val name = avatars.find { it.id == id }?.name ?: return then()
         val names = moved.map { it.first.name }.let { if (it.size > 3) it.take(2) + "${it.size - 2} more" else it }
         val what = if (names.size == 1) names[0] else names.dropLast(1).joinToString(", ") + " and " + names.last()
-        val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); d.setCanceledOnTouchOutside(false)
+        val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); d.setCanceledOnTouchOutside(false); d.setOnDismissListener { then() }
         d.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(22), dp(22), dp(22))
             background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(61, 44, 52)); cornerRadius = dp(26).toFloat() }
             addView(label("${kind.replaceFirstChar { it.uppercase() }} saved", 21f, 700)); addView(label("Keep your adjustments for $name? You changed $what.", 15f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(20) })
@@ -879,13 +922,13 @@ class MainActivity : ComponentActivity() {
         active = prefs.getString("active", "")!!.takeIf { a -> avatars.any { it.id == a } } ?: avatars.firstOrNull()?.id ?: ""
     }
     private fun keepList() = prefs.edit().putString("avatars", avatars.joinToString("\n") { it.id + "\t" + it.name }).putString("active", active).apply()
-    /** What the sliders were moved to while a file is open, under the names they are saved with. It counts only for that file, unless the user keeps it after saving. Null without a file. */
+    /** What the sliders were moved to while a file is open or since a recording was paused, under the names they are saved with. It counts only for that file or video, unless the user keeps it after saving. Null otherwise. */
     private var trial: HashMap<String, Float>? = null
-    private fun stored(s: Slider) = prefs.getFloat(key(s), s.normal).coerceIn(s.from, s.to)
+    private fun stored(s: Slider, id: String = active) = prefs.getFloat(key(s, id), s.normal).coerceIn(s.from, s.to)
     /** Remembers where a slider is now. */
     private fun keep(s: Slider) { val t = trial; if (t != null && s.key !in Settings.shared) t[key(s)] = Settings[s.key] else prefs.edit().putFloat(key(s), Settings[s.key]).apply() }
-    /** The sliders of the avatar in use that differ from what is saved for it. */
-    private fun adjusted(): List<Pair<Slider, Float>> { val t = trial ?: return emptyList(); return Settings.groups.flatMap { it.second }.mapNotNull { s -> t[key(s)]?.takeIf { s.key !in Settings.shared && kotlin.math.abs(it - stored(s)) > s.step / 4 }?.let { s to it } } }
+    /** The sliders of an avatar, normally the one in use, that differ from what is saved for it. */
+    private fun adjusted(id: String = active): List<Pair<Slider, Float>> { val t = trial ?: return emptyList(); return Settings.groups.flatMap { it.second }.mapNotNull { s -> t[key(s, id)]?.takeIf { s.key !in Settings.shared && kotlin.math.abs(it - stored(s, id)) > s.step / 4 }?.let { s to it } } }
     private fun readSliders() { for ((_, g) in Settings.groups) for (s in g) Settings[s.key] = trial?.get(key(s)) ?: stored(s); fill() }
     private fun activeName() = avatars.find { it.id == active }?.name ?: "none"
 
@@ -947,7 +990,7 @@ class MainActivity : ComponentActivity() {
     }
     /** What holding an avatar offers. */
     private fun menu(a: Saved) = listOfNotNull(
-        "Replace file" to { prefs.edit().putString("swap", a.id).apply(); pickNew.launch(arrayOf("*/*")) },
+        "Replace file" to { browse { prefs.edit().putString("swap", a.id).apply(); pickNew.launch(arrayOf("*/*")) } },
         if (avatars.size > 1) "Copy settings from…" to { chooseSource(a) } else null,
         "Rename" to { rename(a) }, "Remove" to { remove(a) })
     private fun chooseSource(to: Saved) {
