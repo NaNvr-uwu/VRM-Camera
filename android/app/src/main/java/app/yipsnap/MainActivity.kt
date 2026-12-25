@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("app", MODE_PRIVATE)
-        readList(); readSliders()
+        readList(); moveRoomLight(); readSliders()
         if (prefs.getInt("sound", 2) == 1) prefs.edit().remove("sound").apply() // that choice was too quiet and is gone
         Face.calm = scores("calm"); Face.most = scores("most") ?: emptyMap()
         Face.learn = prefs.getBoolean("learn", true); prefs.getString("habits", null)?.let { Face.habits.read(it) }
@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
     private val panels = linkedMapOf(
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
-        "light" to linkedMapOf("Room" to listOf("dynamic", "match", "bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
+        "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
     private val tabs = HashMap<String, String>()
@@ -336,19 +336,34 @@ class MainActivity : ComponentActivity() {
             close()
             if (opened == "cam") body.addView(label(if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp.", 13f, 400).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2))
             if (opened == "set" || opened == "cam") options(tab, body, head)
-            for (k in keys) if (k == "dynamic") body.addView(dynamicRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
+            for (k in keys) if (k == "room") body.addView(roomRow()) else body.addView(sliderRow(Settings.find(k), head, body), LinearLayout.LayoutParams(-1, dp(44)))
             avatars.find { it.id == active }?.let { a -> if (opened != "set" && opened != "cam") body.addView(label(if (editing) "Only for this ${fileKind()}" else "Saved for ${a.name}", 13f, 400).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(6), dp(2), dp(6), dp(2)) }, LinearLayout.LayoutParams(-1, -2)) }
         }
         sheet.addView(head, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) }); sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun dynamicRow(): View {
-        val s = Settings.find("dynamic"); val on = Settings[s.key] > .5f
-        return LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52); setPadding(dp(6), dp(4), dp(8), dp(4)); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat())
-            contentDescription = "${s.name}, ${if (on) "on" else "off"}"
-            addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(s.name, 15f).shadowed()); addView(label("Follows the light and colours around you", 13f, 400).shadowed()) }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(Knob(context, on), LinearLayout.LayoutParams(dp(50), dp(30)))
-            setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = if (on) 0f else 1f; keep(s); fill() } }
+    /** Three buttons that choose how the avatar takes on the light of the room, with a line on what the chosen one does. */
+    private fun roomRow(): View {
+        val s = Settings.find("room"); val on = Math.round(Settings[s.key])
+        return LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(6), dp(6), dp(4))
+            addView(label(s.name, 15f).shadowed()); addView(label(arrayOf("The avatar's own colours", "One colour and brightness for the whole head", "Each side takes on the light it gets")[on], 13f, 400).shadowed())
+            addView(LinearLayout(context).apply { setPadding(dp(3), dp(3), dp(3), dp(3)); background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(38, 255, 255, 255)); cornerRadius = dp(22).toFloat() }
+                for ((i, t) in listOf("Off", "Simple", "Dynamic").withIndex()) addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; maxLines = 1; isFocusable = true; isSelected = i == on; contentDescription = "${s.name}: $t"; asButton()
+                    if (i == on) setTextColor(Style.dark) else shadowed(); background = Style.box(if (i == on) Style.accent else Color.TRANSPARENT, dp(19).toFloat())
+                    setOnClickListener { currentFocus?.clearFocus(); Settings[s.key] = i.toFloat(); keep(s); fill() } }, LinearLayout.LayoutParams(0, -1, 1f)) }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) }) }
+    }
+    /** Up to 0.22 there was a switch for dynamic lighting, and "Match room" at 0 meant no room light. Runs once. */
+    private fun moveRoomLight() {
+        if (prefs.getBoolean("room-light", false)) return
+        val room = Settings.find("room"); val match = Settings.find("match")
+        prefs.edit().apply {
+            for (id in avatars.map { it.id } + "") {
+                val dynamic = key(room, id).removeSuffix("room") + "dynamic"
+                if (prefs.getFloat(key(match, id), match.normal) < .5f) { putFloat(key(room, id), 0f); putFloat(key(match, id), match.normal) } else if (prefs.getFloat(dynamic, 0f) > .5f) putFloat(key(room, id), 2f)
+                remove(dynamic)
+            }
+            putBoolean("room-light", true)
+        }.apply()
     }
 
     private fun sliderRow(s: Slider, head: View, body: LinearLayout): View {
@@ -369,7 +384,8 @@ class MainActivity : ComponentActivity() {
         fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keep(s); passOn(s.key) }; put() }
         n.setOnEditorActionListener { _, _, _ -> typed(); n.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(n.windowToken, 0); true }
         n.setOnFocusChangeListener { _, on -> if (!on && !rebuilding) typed() }
-        put(); row.addView(label(s.name, 15f).shadowed().apply { maxLines = 2 }, LinearLayout.LayoutParams(dp(108), -2)); row.addView(b, LinearLayout.LayoutParams(0, -1, 1f)); row.addView(n, LinearLayout.LayoutParams(dp(56), dp(36))); return row
+        if (s.key == "match" && Settings["room"] < .5f) { row.alpha = .38f; b.isEnabled = false; n.isEnabled = false } // nothing to set while the room light is off
+        put(); row.addView(label(s.short, 15f).shadowed().apply { maxLines = 2 }, LinearLayout.LayoutParams(dp(108), -2)); row.addView(b, LinearLayout.LayoutParams(0, -1, 1f)); row.addView(n, LinearLayout.LayoutParams(dp(56), dp(36))); return row
     }
 
     // ---------- settings ----------

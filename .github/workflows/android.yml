@@ -175,9 +175,9 @@ jobs:
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 13
-      - name: "Test 14 of 16: Dynamic lighting gives the avatar the light of the room"
+      - name: "Test 14 of 16: Room light: Off, Simple and Dynamic change the avatar as they should"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: python3 tools/phone_test.py 14
       - name: "Test 15 of 16: The heat test runs through and puts everything back"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}

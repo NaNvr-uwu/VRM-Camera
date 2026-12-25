@@ -81,7 +81,8 @@ object M4 {
     fun columns(m: FloatArray): FloatArray = if (abs(m[3]) + abs(m[7]) + abs(m[11]) < 1e-3f) m else FloatArray(16) { m[(it % 4) * 4 + it / 4] }
 }
 
-class Slider(val key: String, val name: String, val from: Float, val to: Float, val normal: Float, val step: Float = 1f)
+/** `short` is the name on the screen where the full one would repeat what stands above it. */
+class Slider(val key: String, val name: String, val from: Float, val to: Float, val normal: Float, val step: Float = 1f, val short: String = name)
 
 const val FINE = "Fine-tune expressions"
 
@@ -92,8 +93,8 @@ object Settings {
             Slider("tip", "Nod angle", -30f, 30f, 0f), Slider("brows", "Brows", 0f, 250f, 100f), Slider("eyes", "Eyes", 0f, 250f, 100f),
             Slider("mouth", "Mouth", 0f, 250f, 100f), Slider("voice", "Voice shapes", 0f, 100f, 70f), Slider("ears", "Ear bounce", 0f, 300f, 170f)),
         "Light and blending" to listOf(
-            Slider("dynamic", "Dynamic lighting", 0f, 1f, 0f), // a switch, saved like the sliders
-            Slider("match", "Match room", 0f, 100f, 90f), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
+            Slider("room", "Room light", 0f, 2f, 1f), // three buttons, saved like the sliders: 0 is Off, 1 Simple, 2 Dynamic
+            Slider("match", "Room light strength", 0f, 100f, 90f, short = "Strength"), Slider("bright", "Brightness", 50f, 150f, 100f), Slider("warm", "Warmth", -100f, 100f, 0f),
             Slider("colour", "Colour strength", 0f, 150f, 96f), Slider("shade", "Shading", 0f, 100f, 50f), Slider("side", "Light side", -100f, 100f, 0f),
             Slider("shadow", "Shadow on you", 0f, 100f, 45f), Slider("soft", "Soft edges", 0f, 100f, 50f)),
         "Live movement" to listOf(Slider("flow", "Quick to smooth", 0f, 100f, 40f)),
@@ -456,7 +457,7 @@ class Look {
     private var side = 0f
     val tint = FloatArray(3); val sun = FloatArray(3)
     var soft = 0f; var shadow = 0f; var colour = 1f; var shade = 0f
-    /** Dynamic lighting: how strongly it applies (0 is off), the light as Shine describes it, and the glow behind the head. */
+    /** Dynamic room light: how strongly it applies (0 is off), the light as Shine describes it, and the glow behind the head. */
     var dynamic = 0f; private set
     val shine = FloatArray(12); val glow = FloatArray(9)
     private var goal: FloatArray? = null; private var near: FloatArray? = null
@@ -469,7 +470,7 @@ class Look {
         side += (l.side - side) * f
     }
     fun update(longSide: Int) {
-        val m = Settings["match"] / 100; val k = Settings["warm"] / 100 * .22f
+        val room = Settings["room"]; val m = if (room < .5f) 0f else Settings["match"] / 100; val k = Settings["warm"] / 100 * .22f
         val o = c
         for (i in 0..2) tint[i] = 1f
         if (o != null) {
@@ -486,7 +487,7 @@ class Look {
         val s = near; val g = goal; dynamic = 0f
         if (s == null || g == null) return
         for (i in s.indices) s[i] += (g[i] - s[i]) * .1f // the light is read a few times a second, but moves a little in every picture
-        if (Settings["dynamic"] < .5f) return
+        if (room < 1.5f) return
         dynamic = m; val turn = shade * 2 // the normal position of Shading is the light as it was read
         for (i in 0..11) shine[i] = if (i < 3) s[i] else s[i] * turn
         val by = Settings["side"] / 100 * .8f; for (i in 0..2) shine[3 + i] += s[i] * by
@@ -744,6 +745,7 @@ void main(){
   vec3 c = texture(map, vT).rgb * base.rgb, n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
   if (uDynamic > 0.) { // the light read from the real face, and a faint edge in the colour of what is behind
+    c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade * (1. - uDynamic)); // the weaker it is, the more of the plain shading stays
     c = mix(vec3(dot(c, vec3(.3, .59, .11))), c, uColour) * uTint;
     vec3 e = max(uShine[0] + uShine[1] * n.x + uShine[2] * n.y + uShine[3] * n.z, uShine[0] * .12);
     c = clamp(c * mix(vec3(1.), pow(max(e, vec3(0.)), vec3(1. / 2.2)), uDynamic), 0., 1.);
