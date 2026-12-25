@@ -972,11 +972,12 @@ def test18():
     def small(p, box, k):
         q = p.crop(box).convert('L')
         return np.asarray(q.resize((max(1, round(q.width * k)), max(1, round(q.height * k)))), float)
-    def alike(a, part):
-        """The best match of a small picture anywhere in a larger one, from 0 to 1. The emulated scene moves a little, so the place is not fixed."""
+    def alike(a, part, cx, cy):
+        """The best match of a small picture in a larger one near one place, from 0 to 1. The emulated scene moves a little, so three dots either way are fine."""
         h, w = part.shape; t = part - part.mean(); best = 0.
-        for y in range(0, a.shape[0] - h + 1):
-            for x in range(0, a.shape[1] - w + 1):
+        top, left = round(cy - h / 2), round(cx - w / 2)
+        for y in range(max(0, top - 3), min(a.shape[0] - h, top + 3) + 1):
+            for x in range(max(0, left - 3), min(a.shape[1] - w, left + 3) + 1):
                 b = a[y:y + h, x:x + w]; b = b - b.mean(); best = max(best, float((b * t).sum() / (np.sqrt((b * b).sum() * (t * t).sum()) + 1e-6)))
         return best
     def zoom():
@@ -1002,9 +1003,10 @@ def test18():
     need(abs(zoom()[0] - 2) < .02, f'the camera did not follow: {zoom()}', 'the camera follows')
     time.sleep(7); after = picture('18c-2x')
     whole = small(before, (0, 160, 1080, 1500), 1 / 20)
-    match = {k: round(alike(whole, small(after, (0, 420, 1080, 1220), 1 / 20 / k)), 2) for k in (1.25, 1.5, 2, 2.5, 3)}
+    # Zooming keeps the middle of the camera's picture (1030 down the screen) in place, so the rest has to land where that says.
+    match = {k: round(alike(whole, small(after, (0, 300, 1080, 1300), 1 / 20 / k), 27, (1030 + (800 - 1030) / k - 160) / 20), 2) for k in (1.25, 1.5, 2, 2.5, 3)}
     say(f'Likeness to the picture before, if it were closer by this factor: {match}')
-    need(match[2] > max(match.values()) - .03 and match[2] > match[1.25] + .05, f'the picture is not twice as close: {match}', 'the live picture is twice as close')
+    need(match[2] > max(match.values()) - .03 and match[2] > match[1.5] + .04, f'the picture is not twice as close: {match}', 'the live picture is twice as close')
     doing('going back to 1x with the sign')
     tap('Zoom 2x, tap for 1x', wait_for('Zoom 2x, tap for 1x')); time.sleep(2)
     need(zoom() == (1, 1), f'the sign did not bring back 1x: {zoom()}', 'the sign brings back 1x')
