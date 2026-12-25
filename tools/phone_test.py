@@ -31,6 +31,7 @@ NAMES = {
     18: 'Zoom with the slider, also while recording',
     19: 'Pause a recording, change things and go on in the same video',
     20: 'Style: take glasses off, add a skin, save a look',
+    21: "Shape: move the avatar's own shapes and keep them in a look",
 }
 say = functools.partial(print, flush=True)
 
@@ -914,7 +915,7 @@ def test17():
     start(demo=True, wait=3)
     home = ready()
     parts = {'Fit': ('Position', 'Eyes', 'Mouth', 'Ears'), 'Face': ('Brows', 'Eyes', 'Mouth', 'Moods'), 'Light': ('Room', 'Colour', 'Shading', 'Edges'),
-             'Style': ('Looks', 'Accessories', 'Skins'), 'Settings': ('Video', 'Tracking', 'Live', 'More'), 'Camera tools': ('Look', 'Focus'), 'Avatar: *': ('Avatars',)}
+             'Style': ('Looks', 'Accessories', 'Skins', 'Shape'), 'Settings': ('Video', 'Tracking', 'Live', 'More'), 'Camera tools': ('Look', 'Focus'), 'Avatar: *': ('Avatars',)}
     tops = {}
     for button, names in parts.items():
         doing(f'opening every tab of {button.strip(": *")}')
@@ -1159,6 +1160,67 @@ def test20():
     start(demo=True); home = ready('Avatar: Avatar 1. Change'); check(picture('20n-after-a-restart'), 'blue', False)
     tap('Avatar: *', home); wait_for('Avatars', 'Avatar 1, in use'); time.sleep(3); picture('20o-avatars')
     return 'glasses off and on, a skin and a look, also only for one photo'
+
+
+def test21():
+    """Gives the first avatar a head with shapes of its own. Moves one with the finger and by number and checks that the head changes, that only the right shapes are offered, that a look keeps them, and that a change for one photo stays with that photo."""
+    import numpy as np
+    from PIL import Image
+    def height(p):
+        """How tall the orange head is, in percent of the picture."""
+        a = np.asarray(p.convert('RGB')).astype(int)[:int(p.height * .62)]; r, g, b = np.moveaxis(a, 2, 0)
+        rows = np.flatnonzero(((r > 170) & (r - g > 60) & (r - b > 90)).mean(1) > .04)
+        need(len(rows), 'the orange head is not in the picture')
+        h = float((rows[-1] - rows[0]) / p.height * 100); say(f'The head is {h:.1f} % of the picture tall'); return h
+    def shape(nodes, *more):
+        tap('Style', nodes); p = wait_for('Looks', 'Shape', 'Close'); tap('Shape', p); return wait_for('Shape', 'Close', *more)
+    def number(nodes, name='Ears 1'):
+        return int(look(f'{name}, exact number', nodes)['text'])
+    def enter(value, nodes):
+        tap('Ears 1, exact number', nodes); shell(f'input text {value}'); time.sleep(1); shell('input keyevent 66'); time.sleep(2.5)
+        nodes = wait_for('Ears 1, exact number', 'Close'); need(number(nodes) == value, f'{value} was typed, but it says {number(nodes)}', f'the typed {value} counts'); return nodes
+    subprocess.run([sys.executable, 'tools/make_test_head.py', '/tmp/style.glb', '/tmp/skin.png'], check=True, timeout=60)
+    subprocess.run([sys.executable, 'tools/make_test_photo.py', '/tmp/photo.jpg'], check=True, timeout=120)
+    start(demo=True, wait=0); use('Avatar 1', ready())
+    adb('push', '/tmp/style.glb', f'{FILES}/head.glb'); adb('push', '/tmp/photo.jpg', f'{FILES}/photo.jpg')
+    doing('giving the avatar a head with shapes')
+    start(demo=True, swap=True); time.sleep(8); home = ready('Avatar: Avatar 1. Change')
+    tap('Style', home); nodes = wait_for('Looks', 'Skins', 'Close'); tap('Skins', nodes, pause=2); nodes = wait_for('Original*')
+    if not look('Original, in use', nodes): tap('Original', nodes, pause=3)  # another test may have left the blue skin on
+    doing('opening the Shape tab')
+    tap('Shape', wait_for('Shape')); nodes = wait_for('Ears 1', 'Choose shapes', '1 of 2', 'Reset shape', 'Saved for Avatar 1')
+    need(not look('Hearts', nodes), 'Hearts has a slider although it looks like an expression', 'only the ears are offered at first')
+    low = height(picture('21a-shape-at-0'))
+    doing('dragging the slider')
+    a, b, c, d = look('Ears 1', nodes, 'SeekBar')['box']; y = (b + d) // 2; edge = 37
+    drag = subprocess.Popen(['adb', 'shell', f'input swipe {a + edge} {y} {c - edge - 5} {y} 5000']); time.sleep(3); picture('21b-dragging'); drag.wait(60); time.sleep(1)
+    nodes = wait_for('Ears 1, exact number', 'Close'); need(number(nodes) > 85, f'the slider was dragged to the end, but it says {number(nodes)}', 'the slider follows the finger')
+    time.sleep(3); high = height(picture('21c-tall')); need(high > low + 3, f'the head did not get taller ({low:.1f} and {high:.1f} %)', 'the head gets taller')
+    doing('typing a number, and resetting')
+    nodes = enter(100, nodes); tap('Reset shape', nodes, pause=3); nodes = wait_for('Ears 1, exact number'); need(number(nodes) == 0, 'the slider is not back at 0', 'the slider is back at 0')
+    back = height(picture('21d-reset')); need(abs(back - low) < 2.5, f'the head did not go back to its shape ({low:.1f} and {back:.1f} %)', 'the head is as before')
+    doing('choosing shapes')
+    tap('Choose shapes', nodes); nodes = wait_for('Shapes of Avatar 1', 'Ears 1, on', 'Hearts, off', 'Face tracking and speech shapes are left out.'); picture('21e-choose')
+    wrong = [n for n in ('jawOpen', 'mouthSmileLeft', 'vrc.v aa', 'Angry', 'Still') if look(f'{n}, *', nodes)]
+    need(not wrong, f'the list also offers {wrong}', 'face tracking, speech, moods and shapes that move nothing are left out')
+    tap('Hearts, off', nodes); tap('Back to shape', wait_for('Hearts, on')); nodes = wait_for('Hearts', 'Ears 1, exact number', '2 of 2'); picture('21f-two-sliders')
+    doing('saving a look')
+    nodes = enter(100, nodes); tap('Looks', nodes); nodes = wait_for('Save this'); count = lambda nodes: len([n for n in nodes if n['content-desc'].startswith('Original')])
+    old = count(nodes); tap('Save this', nodes, pause=4); nodes = wait_for('Original*'); time.sleep(3); picture('21g-look-saved')
+    need(count(nodes) == old + 1, 'the look was not saved', 'the look is saved')
+    name = next(n['content-desc'] for n in nodes if n['content-desc'].startswith('Original') and n['content-desc'].endswith(', in use'))[:-len(', in use')]
+    tap('Shape', nodes); tap('Reset shape', wait_for('Reset shape'), pause=2); tap('Looks', wait_for('Looks')); nodes = wait_for(name); tap(name, nodes, pause=3); nodes = wait_for(f'{name}, in use')
+    again = height(picture('21h-look-on')); need(again > low + 3, f'the look did not bring the shape back ({again:.1f} %)', 'the look brings the shape back')
+    doing('changing the shape only for one photo')
+    start(photo=True); nodes = wait_for('Save picture', 'Back to camera', 'Style', seconds=60); picture('21i-photo')
+    nodes = shape(nodes, 'Ears 1, exact number', 'Only for this picture'); need(number(nodes) == 100, 'the photo does not start with the shape of the avatar', 'the photo starts with the shape of the avatar')
+    nodes = enter(20, nodes); tap('Close', nodes); before = saved('.jpg'); tap('Save picture', wait_for('Save picture')); keep(saved_picture(before), '21j-the-result')
+    nodes = wait_for('Picture saved', 'Only this picture', seconds=40); need(any(n['text'].endswith('You changed Style.') for n in nodes), 'the question does not say that the style was changed', 'the app asks whether to keep the style')
+    tap('Only this picture', nodes); closed()
+    doing('starting again')
+    start(demo=True); home = ready('Avatar: Avatar 1. Change'); time.sleep(2); picture('21k-after-a-restart')
+    nodes = shape(home, 'Ears 1, exact number', '2 of 2'); need(number(nodes) == 100, f'after a restart the shape is at {number(nodes)} instead of 100', 'the shape is still there after a restart')
+    return f'head {low:.0f} % of the picture tall, {high:.0f} % with the shape; kept in a look, and changed for one photo only'
 
 
 # ---------- running and reporting ----------

@@ -177,7 +177,7 @@ class MainActivity : ComponentActivity() {
         "fit" to linkedMapOf("Position" to listOf("size", "up", "fwd", "tip"), "Eyes" to listOf("brows", "eyes"), "Mouth" to listOf("mouth", "voice"), "Ears" to listOf("ears")),
         "face" to linkedMapOf("Brows" to listOf("x-raise", "x-lower"), "Eyes" to listOf("x-blink", "x-wide", "x-squint"), "Mouth" to listOf("x-open", "x-smile", "x-frown", "x-pucker", "x-lip"), "Moods" to listOf("x-angry", "x-sad", "x-nose")),
         "light" to linkedMapOf("Room" to listOf("room", "match"), "Colour" to listOf("bright", "warm", "colour"), "Shading" to listOf("shade", "side"), "Edges" to listOf("shadow", "soft")),
-        "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList()),
+        "style" to linkedMapOf("Looks" to emptyList(), "Accessories" to emptyList(), "Skins" to emptyList(), "Shape" to emptyList()),
         "cam" to linkedMapOf("Look" to listOf("ev", "contrast", "saturation", "white"), "Focus" to emptyList()),
         "set" to linkedMapOf("Video" to emptyList(), "Tracking" to emptyList(), "Live" to listOf("flow"), "More" to emptyList()))
     private val tabs = HashMap<String, String>()
@@ -367,14 +367,15 @@ class MainActivity : ComponentActivity() {
         var foot = "" // stays below the list, however far it is scrolled
         fun close() = head.addView(iconButton(Icon.CLOSE, "Close") { open("") }, dp(40), dp(44))
         if (opened == "av") { head.addView(label("Avatars", 18f, 600).shadowed(), LinearLayout.LayoutParams(0, -2, 1f)); close(); avatarGrid(body); foot = "Hold an avatar to replace, copy, rename or remove" }
-        else if (choosing) { head.addView(iconButton(Icon.BACK, "Back to accessories") { choosing = false; fill() }, dp(40), dp(44)); head.addView(label("Pieces of ${activeName()}", 18f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)); close(); options("Pieces", body); foot = "Pieces not chosen stay as they are." }
+        else if (choosing) { val shape = tabs["style"] == "Shape"; head.addView(iconButton(Icon.BACK, if (shape) "Back to shape" else "Back to accessories") { choosing = false; fill() }, dp(40), dp(44)); head.addView(label("${if (shape) "Shapes" else "Pieces"} of ${activeName()}", 18f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)); close(); options(if (shape) "Shapes" else "Pieces", body); foot = if (shape) "Face tracking and speech shapes are left out." else "Pieces not chosen stay as they are." }
         else {
             val kinds = panels.getValue(opened); val tab = tabs.getOrPut(opened) { kinds.keys.first() }; val keys = kinds.getValue(tab)
             val names = LinearLayout(this)
-            for (t in kinds.keys) names.addView(label(t, 15f, 600).apply { gravity = Gravity.CENTER; setPadding(dp(10), 0, dp(10), 0); isFocusable = true; isSelected = t == tab; if (t == tab) setTextColor(Style.dark) else shadowed(); asButton()
+            for (t in kinds.keys) names.addView(label(t, if (opened == "style") 14f else 15f, 600).apply { gravity = Gravity.CENTER; val side = dp(if (opened == "style") 7 else 10); setPadding(side, 0, side, 0); isFocusable = true; isSelected = t == tab; if (t == tab) setTextColor(Style.dark) else shadowed(); asButton()
                 background = Style.box(if (t == tab) -1 else Color.TRANSPARENT, dp(21).toFloat()); setOnClickListener { currentFocus?.clearFocus(); tabs[opened] = t; fill() } }, LinearLayout.LayoutParams(-2, dp(42)))
-            head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names) }, LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(names); post { names.getChildAt(kinds.keys.indexOf(tab))?.let { scrollTo(maxOf(0, it.right - width), 0) } } }, LinearLayout.LayoutParams(0, -2, 1f)) // on a narrow phone the open tab stays in view
             if (opened != "set" && keys.isNotEmpty()) head.addView(iconButton(Icon.RESET, "Reset ${tab.lowercase()}") { for (k in keys) { val s = Settings.find(k); Settings[k] = s.normal; keep(s); passOn(k) }; fill(); say("Back to normal", 1200) }, dp(40), dp(44))
+            if (tab == "Shape" && this.head != null && stage.avatarOn) head.addView(iconButton(Icon.RESET, "Reset shape") { currentFocus?.clearFocus(); put(worn().copy(shapes = emptyMap())); fill(); say("Back to normal", 1200) }, dp(40), dp(44))
             close()
             if (opened == "cam") foot = if (tab == "Look") "For the whole picture, you and the avatar" else "For the camera. The avatar always stays sharp."
             if (opened == "set" || opened == "cam" || opened == "style") options(tab, body)
@@ -409,23 +410,24 @@ class MainActivity : ComponentActivity() {
         }.apply()
     }
 
-    private fun sliderRow(s: Slider, body: LinearLayout): View {
+    /** `read`, `write` and `done` say where the value lives: normally in the settings, for a shape in what the avatar has on. */
+    private fun sliderRow(s: Slider, body: LinearLayout, read: () -> Float = { Settings[s.key] }, write: (Float) -> Unit = { Settings[s.key] = it; passOn(s.key) }, done: () -> Unit = { keep(s) }): View {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), 0) }
         val b = bar(s.name).apply { max = ((s.to - s.from) / s.step).toInt() }
         val n = EditText(this).apply { textSize = 16f; setTextColor(-1); typeface = Style.letters(context, 500); gravity = Gravity.CENTER; setSingleLine(); setSelectAllOnFocus(true); setPadding(0, 0, 0, 0); contentDescription = "${s.name}, exact number"
             background = Style.box(Color.argb(38, 255, 255, 255), dp(10).toFloat(), Color.argb(60, 255, 255, 255), dp(1)); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             inputType = android.text.InputType.TYPE_CLASS_NUMBER or (if (s.from < 0) android.text.InputType.TYPE_NUMBER_FLAG_SIGNED else 0) or (if (s.step < 1) android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL else 0) }
-        fun put() { val v = Settings[s.key]; b.progress = Math.round((v - s.from) / s.step); val r = Math.round(v * 10) / 10f; n.setText(if (r == Math.round(r).toFloat()) "${Math.round(r)}" else "$r") }
+        fun put() { val v = read(); b.progress = Math.round((v - s.from) / s.step); val r = Math.round(v * 10) / 10f; n.setText(if (r == Math.round(r).toFloat()) "${Math.round(r)}" else "$r") }
         fun fade(on: Boolean) { // while a slider moves, only that slider stays in view
             sheet.background.alpha = if (on) 18 else 255; sheet.faint = on
             for (i in 0 until sheet.childCount) { val v = sheet.getChildAt(i); if (v !== sheet.scroll) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
             for (i in 0 until body.childCount) { val v = body.getChildAt(i); if (v !== row) v.animate().alpha(if (on) .1f else 1f).setDuration(150).start() }
             row.background = if (on) android.graphics.drawable.GradientDrawable().apply { setColor(Color.argb(160, 24, 16, 20)); cornerRadius = dp(14).toFloat() } else null }
         b.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(x: SeekBar, p: Int, user: Boolean) { if (user) { Settings[s.key] = s.from + p * s.step; put(); passOn(s.key) } }
+            override fun onProgressChanged(x: SeekBar, p: Int, user: Boolean) { if (user) { write(s.from + p * s.step); put() } }
             override fun onStartTrackingTouch(x: SeekBar) { n.clearFocus(); fade(true) }
-            override fun onStopTrackingTouch(x: SeekBar) { fade(false); keep(s) } })
-        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { Settings[s.key] = s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step; keep(s); passOn(s.key) }; put() }
+            override fun onStopTrackingTouch(x: SeekBar) { fade(false); done() } })
+        fun typed() { val v = n.text.toString().replace(',', '.').toFloatOrNull(); if (v != null) { write(s.from + Math.round((v.coerceIn(s.from, s.to) - s.from) / s.step) * s.step); done() }; put() }
         n.setOnEditorActionListener { _, _, _ -> typed(); n.clearFocus(); getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(n.windowToken, 0); true }
         n.setOnFocusChangeListener { _, on -> if (!on && !rebuilding) typed() }
         if (s.key == "match" && Settings["room"] < .5f) { row.alpha = .38f; b.isEnabled = false; n.isEnabled = false } // nothing to set while the room light is off
@@ -462,7 +464,7 @@ class MainActivity : ComponentActivity() {
                 }
                 toggle("Lock focus and exposure", "Nothing shifts while you record", camera.locked) { ring.forget(); if (camera.locked) camera.letGo() else camera.freeze() }
             }
-            "Looks", "Accessories", "Skins", "Pieces" -> {
+            "Looks", "Accessories", "Skins", "Shape", "Pieces", "Shapes" -> {
                 val a = head; val c = closet(); val now = worn()
                 if (a == null || !stage.avatarOn) body.addView(label(if (active.isNotEmpty() && a == null) "One moment, the avatar is still loading…" else "Choose an avatar first. Every avatar has its own style.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
                 else when (tab) {
@@ -474,6 +476,16 @@ class MainActivity : ComponentActivity() {
                         if (a.pieces.size > 1) row("Choose pieces", "What this list offers for ${activeName()}", label("${offered(a).size} of ${a.pieces.size}", 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { choosing = true; fill() }
                         else body.addView(label("This avatar's file is all one piece, so there is nothing to take off.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
                     }
+                    "Shape" -> {
+                        val all = a.ownShapes; val on = sliders(a)
+                        for (n in on) {
+                            var at = now.shapes[n] ?: 0
+                            body.addView(sliderRow(Slider("shape", plain(n), 0f, 100f, 0f), body, { at.toFloat() }, { at = Math.round(it); a.wear = wear(active, worn().shaped(n, at)); stage.requestRender() }) { hold(worn().shaped(n, at)); dress() }, LinearLayout.LayoutParams(-1, dp(44)))
+                        }
+                        if (on.isEmpty()) body.addView(label(if (all.isEmpty()) "This avatar's file has no shapes of its own besides those for face tracking and speech." else if (c.sliders == null) "This avatar's file seems to have only expressions. You can still choose some." else "No shapes are chosen for this list.", 15f, 400).shadowed().apply { setPadding(dp(6), dp(10), dp(6), dp(4)) })
+                        if (all.isNotEmpty()) row("Choose shapes", "Which ones get a slider for ${activeName()}", label("${on.size} of ${all.size}", 15f, 600).shadowed().apply { setTextColor(Color.rgb(255, 182, 141)) }) { choosing = true; fill() }
+                    }
+                    "Shapes" -> { val on = sliders(a); for (n in a.ownShapes) toggle(plain(n), "", n in on) { c.sliders = if (n in on) on.toSet() - n else on.toSet() + n; keepCloset(active); if (n in on) put(worn().shaped(n, 0)) } }
                     else -> { val on = offered(a); for (p in a.pieces) toggle(plain(p), "$p in the file" + if (p in now.off) ", switched off" else "", p in on) { c.chosen = if (p in on) on.toSet() - p else on.toSet() + p; keepCloset(active) } }
                 }
             }
@@ -507,7 +519,7 @@ class MainActivity : ComponentActivity() {
             button.face = if (on) shot(active, worn()) ?: faces[active] else null; button.icon = Icon(if (a == null) Icon.PLUS else Icon.CLOSE, 0); button.invalidate()
             name.text = if (a == null) "Add avatar" else if (on) a.name else "No avatar"; button.contentDescription = if (a == null) "Add avatar" else "Avatar: ${name.text}. Change"
         }
-        if (opened == "av" || opened == "style") fill()
+        if (opened == "av" || opened == "style" && tabs["style"] != "Shape") fill() // the Shape tab shows no pictures, and a new list would take a slider out of the hand
     }
     private fun avatarGrid(body: LinearLayout) {
         grid(body, avatars.map { a -> Item(a.name, shot(a.id, worn(a.id)) ?: faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
@@ -1056,15 +1068,18 @@ class MainActivity : ComponentActivity() {
     private fun savedWorn(id: String) = Worn.of(prefs.getString("worn-$id", null))
     private fun worn(id: String = active) = tried[id] ?: savedWorn(id)
     /** The same with the picture files looked up, for drawing. */
-    private fun wear(id: String, w: Worn = worn(id)) = Wear(w.off, closet(id).skins.find { it.id == w.skin }?.pictures?.mapValues { File(File(filesDir, "avatars"), it.value).path } ?: emptyMap())
+    private fun wear(id: String, w: Worn = worn(id)) = Wear(w.off, closet(id).skins.find { it.id == w.skin }?.pictures?.mapValues { File(File(filesDir, "avatars"), it.value).path } ?: emptyMap(), w.shapes.mapValues { it.value / 100f })
     /** Puts something on the avatar in use. Like the sliders, it counts only for the open file or paused video until the user keeps it. */
-    private fun put(w: Worn) { if (trial != null) tried[active] = w else prefs.edit().putString("worn-$active", w.json().toString()).apply(); dress(); drawAvatars() }
+    private fun put(w: Worn) { hold(w); dress(); drawAvatars() }
+    private fun hold(w: Worn) { if (trial != null) tried[active] = w else prefs.edit().putString("worn-$active", w.json().toString()).apply() }
     private fun dress() {
         val a = head ?: return
         a.wear = wear(active); stage.requestRender()
         main.removeCallbacks(redraw); main.postDelayed(redraw, 1500)
     }
     private fun offered(a: Avatar) = (closet().chosen ?: a.extras().toSet()).let { c -> a.pieces.filter { it in c } }
+    /** The shapes that get a slider. */
+    private fun sliders(a: Avatar) = (closet().sliders ?: a.likelyShapes().toSet()).let { c -> a.ownShapes.filter { it in c } }
     private fun plain(piece: String) = piece.replace('_', ' ').trim().ifEmpty { piece }
     private fun saveLook() {
         val c = closet(); val now = worn()
@@ -1115,10 +1130,19 @@ class MainActivity : ComponentActivity() {
     private val shots = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private val wholes = java.util.concurrent.ConcurrentHashMap<String, android.graphics.Bitmap>()
     private val asked = java.util.Collections.synchronizedSet(HashSet<String>())
-    private fun shotKey(id: String, w: Worn) = "$id\t${w.skin}\t${w.off.sorted().joinToString("\t")}"
+    private fun shotKey(id: String, w: Worn) = "$id\t${w.skin}\t${w.off.sorted().joinToString("\t")}" + w.shapes.toSortedMap().entries.joinToString("") { "\n${it.key}=${it.value}" }
     private fun shotFile(id: String, k: String) = File(File(filesDir, "avatars"), "$id-look-${java.util.UUID.nameUUIDFromBytes(k.toByteArray())}.png")
     private fun shot(id: String, w: Worn) = if (w == Worn()) faces[id] else shots[shotKey(id, w)]
-    private val redraw = Runnable { if (active.isNotEmpty() && (current == null || paused)) shoot(active, listOf(worn())) }
+    private val redraw = Runnable { if (active.isNotEmpty() && (current == null || paused)) { if (shot(active, worn()) != null) drawAvatars() else shoot(active, listOf(worn())); tidyShots(active) } }
+    /** Every place of a slider has a picture of its own, so only those of saved looks, skins and what is on now are kept. */
+    private fun tidyShots(id: String) {
+        val keep = (closet(id).looks.map { it.worn } + closet(id).skins.map { Worn(it.id) } + worn(id) + savedWorn(id)).map { shotKey(id, it) }.toSet()
+        files.execute {
+            for (m in listOf(shots, wholes)) m.keys.removeAll { it.startsWith("$id\t") && it !in keep }
+            synchronized(asked) { asked.removeAll { it.startsWith("$id\t") && it !in keep } }
+            val names = keep.map { shotFile(id, it).name }.toSet(); File(filesDir, "avatars").listFiles()?.filter { it.name.startsWith("$id-look-") && it.name !in names }?.forEach { it.delete() }
+        }
+    }
     /** Draws the ones that are missing; the screen shows them once they are ready. */
     private fun shoot(id: String, wanted: List<Worn>) {
         val jobs = wanted.filter { it != Worn() && asked.add(shotKey(id, it)) }.map { shotKey(id, it) to wear(id, it) }

@@ -497,8 +497,8 @@ class Look {
     }
 }
 
-/** What an avatar has on, ready to draw: the pieces left out, by name, and for a material the picture file that takes the place of its own. */
-class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap())
+/** What an avatar has on, ready to draw: the pieces left out, by name, for a material the picture file that takes the place of its own, and how far its own shapes are moved, from 0 to 1. */
+class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap(), val shapes: Map<String, Float> = emptyMap())
 
 /** A head read from a GLB file with ARKit face shapes. Moves its points on the processor, which is quick for this size. */
 class Avatar(file: ByteArray) {
@@ -538,6 +538,10 @@ class Avatar(file: ByteArray) {
         val face = parts.indices.maxByOrNull { morphs[it].size } ?: return 0
         return all.indexOfFirst { it.first == parts[face].material }.coerceAtLeast(0)
     }
+    /** The file's own shapes, such as other ears, in the order of the file: all that move something and that neither face tracking nor speech uses. */
+    val ownShapes: List<String> get() = morphs.flatMap { m -> m.filterValues { it.at.isNotEmpty() }.keys }.distinct().filter { it.lowercase() !in taken && !it.startsWith("vrc.", true) }
+    /** Those that seem to change how the head is built. The others are mostly expressions; the user can add them. */
+    fun likelyShapes() = ownShapes.filter { n -> n.replace(Regex("(?<=[a-z])(?=[A-Z])"), " ").lowercase().split(Regex("[^a-z]+")).any { it.removeSuffix("s").removeSuffix("e") in build } }
     val shapes: Int
     /** Finds a shape whatever its spelling, such as Angry or angry. */
     fun shapeNamed(name: String) = morphs.flatMap { it.keys }.firstOrNull { it.equals(name, true) }
@@ -595,7 +599,7 @@ class Avatar(file: ByteArray) {
                 parts += Part(mat?.get("doubleSided") == true, c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
                     image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "))
                 val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
-                val shapes = HashMap<String, Morph>()
+                val shapes = LinkedHashMap<String, Morph>()
                 p.list("targets").forEachIndexed { i, t ->
                     val d = numbers(t.obj().int("POSITION")); val hit = (0 until c).filter { abs(d[it * 3]) + abs(d[it * 3 + 1]) + abs(d[it * 3 + 2]) > 1e-6f }.toIntArray()
                     shapes[names.getOrNull(i) as? String ?: "$i"] = Morph(hit, FloatArray(hit.size * 3) { d[hit[it / 3] * 3 + it % 3] })
@@ -669,12 +673,12 @@ class Avatar(file: ByteArray) {
         pose()
         val bones = Array(joints.size) { j -> M4.mul(nodes[joints[j]].world, inverse.copyOfRange(j * 16, j * 16 + 16)) }
         val m = FloatArray(12)
-        val off = wear.off
+        val wear = wear; val off = wear.off
         parts.forEachIndexed { pi, p ->
             if (p.name in off) return@forEachIndexed
             val q = p.moved; p.pos.copyInto(q)
             for ((name, s) in morphs[pi]) {
-                val w = v[name] ?: continue; if (w < .002f) continue
+                val w = v[name] ?: wear.shapes[name] ?: continue; if (w < .002f) continue
                 for (i in s.at.indices) { val o = s.at[i] * 3; q[o] += s.d[i * 3] * w; q[o + 1] += s.d[i * 3 + 1] * w; q[o + 2] += s.d[i * 3 + 2] * w }
             }
             val l = p.line; val n = p.nor
@@ -699,6 +703,12 @@ class Avatar(file: ByteArray) {
         return M4.mul(head, M4.move(fit, -e[0], 2.6f + Settings["up"] - e[1], .5f + Settings["fwd"] - e[2]))
     }
 }
+
+/** Shapes the app moves by itself, in small letters: the 52 of face tracking, two moods, and speech. */
+private val taken = ("browInnerUp cheekPuff jawForward jawLeft jawRight jawOpen mouthClose mouthFunnel mouthPucker mouthLeft mouthRight mouthRollLower mouthRollUpper mouthShrugLower mouthShrugUpper tongueOut angry sad aa oh ou e ee ih v_aa v_oh v_ou v_e v_ee v_ih".split(" ") +
+    "browDown browOuterUp cheekSquint eyeBlink eyeLookDown eyeLookIn eyeLookOut eyeLookUp eyeSquint eyeWide mouthDimple mouthFrown mouthLowerDown mouthPress mouthSmile mouthStretch mouthUpperUp noseSneer".split(" ").flatMap { listOf(it + "Left", it + "Right") }).map { it.lowercase() }.toSet()
+/** Words in the names of shapes that change how a head is built, without a final e or s. */
+private val build = "ear cheek fluff fur lash eyelash hair man snout muzzl nos horn fang tooth teeth whisker beard chin jaw neck pupil iri constrict dilation hid siz length width".split(" ").toSet()
 
 object Swing { fun of(x: Float, lo: Float, hi: Float) = ((x - (lo + hi) / 2) * .9f).coerceIn(-.03f, .03f) }
 
