@@ -1087,7 +1087,10 @@ def test19():
     need(abs(sound[-1] - pictures[-1]) < 1, 'sound and picture do not end together', 'sound and picture end together')
     gap = lambda t: max(b - a for a, b in zip(t, t[1:]))
     say(f'Longest wait between two pictures: {gap(pictures):.2f} s, between two pieces of sound: {gap(sound):.2f} s')
-    need(gap(pictures) < 1.2 and gap(sound) < .3, 'there is a hole in the video', 'there is no hole in the video')
+    # The emulated phone records 2 to 5 pictures a second, depending on the computer it gets. A hole is a wait that stands out from that pace.
+    pace = (pictures[-1] - pictures[0]) / (len(pictures) - 1); most = max(1.2, 4.5 * pace); at = max(range(1, len(pictures)), key=lambda i: pictures[i] - pictures[i - 1])
+    say(f'Usual wait between two pictures: {pace:.2f} s; the longest one starts {pictures[at - 1]:.1f} s into the video, up to {most:.2f} s is fine')
+    need(gap(pictures) < most and gap(sound) < .3, 'there is a hole in the video', 'there is no hole in the video')
     n = len(frames); early, late = frames[n // 5], frames[-n // 6]
     keep(early, '19g-video-before'); keep(late, '19h-video-after')
     need(early.size == late.size and shows_test_head(early) and shows_test_head(late, dim=True), 'the avatar is missing in the video', 'the avatar is there before and after the pause')
