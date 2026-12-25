@@ -119,11 +119,15 @@ class FocusRing(c: Context, private val moved: (Float) -> Unit, private val stil
     /** Shows the lock again, at the place that was held or else in the middle. */
     fun again() { val v = parent as View; if (x0 < 0) show(v.width / 2f, v.height * .4f, true) else show(x0, y0, true) }
     fun forget() { hide(); x0 = -1f }
+    /** Out of the way while the zoom slider moves. */
+    fun veil(on: Boolean) { if (visibility == VISIBLE) { animate().cancel(); alpha = if (on) 0f else 1f } }
+    /** Pixels at the bottom that the sun keeps clear of. */
+    var below = 0
     private fun wake() { removeCallbacks(gone); animate().cancel(); alpha = 1f; if (!locked && !dragging) postDelayed(gone, 5000) }
     override fun onDetachedFromWindow() { removeCallbacks(gone); super.onDetachedFromWindow() }
 
     private val sunX get() = if (x0 + 106 * d < width) x0 + 80 * d else x0 - 80 * d
-    private val sunY get() = y0.coerceIn(minOf(120 * d, height / 2f), maxOf(height - 120 * d, height / 2f))
+    private val sunY get() = y0.coerceIn(minOf(120 * d, height / 2f), maxOf(minOf(120 * d, height / 2f), height - below - 90 * d))
     override fun onDraw(c: Canvas) {
         p.setShadowLayer(3 * d, 0f, d, Color.argb(150, 0, 0, 0)); p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f * d; p.color = -1
         c.drawCircle(x0, y0, 42 * d, p); c.drawLine(sunX, sunY - 76 * d, sunX, sunY + 76 * d, p); p.clearShadowLayer(); p.style = Paint.Style.FILL
@@ -139,6 +143,55 @@ class FocusRing(c: Context, private val moved: (Float) -> Unit, private val stil
         }
         return true
     }
+}
+
+/** A slider for the zoom. Its marks are evenly spaced; near one it snaps, and anything between them works too. */
+@SuppressLint("ViewConstructor")
+class ZoomBar(c: Context, private val camera: Camera, private val held: (Boolean) -> Unit) : View(c) {
+    private val d = resources.displayMetrics.density; private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private var stays = false; var dragging = false; private set
+    private val gone = Runnable { animate().alpha(0f).setDuration(350).withEndAction { hide() }.start() }
+    init { visibility = GONE }
+    /** Comes with the focus ring and goes by itself, unless `stay` is set. */
+    fun show(stay: Boolean) { stays = stay; if (camera.marks().size < 2) { hide(); return }; visibility = VISIBLE; wake(); refresh() }
+    fun hide() { removeCallbacks(gone); animate().cancel(); if (dragging) { dragging = false; held(false) }; alpha = 1f; if (visibility != GONE) { visibility = GONE; left() } }
+    var left: () -> Unit = {}
+    fun wake() { removeCallbacks(gone); animate().cancel(); alpha = 1f; if (!stays && !dragging) postDelayed(gone, 5000) }
+    fun refresh() { contentDescription = "Zoom slider, ${name(camera.zoom)}"; invalidate() }
+    override fun onDetachedFromWindow() { removeCallbacks(gone); super.onDetachedFromWindow() }
+
+    private val from get() = 34 * d
+    private val long get() = width - 68 * d
+    override fun onDraw(c: Canvas) {
+        val l = camera.marks(); val n = l.size - 1; if (n < 1) return
+        val z = camera.zoom; val i = (l.indexOfLast { it <= z }).coerceIn(0, n - 1); val at = ((i + (z - l[i]) / (l[i + 1] - l[i])) / n).coerceIn(0f, 1f)
+        p.clearShadowLayer(); p.color = Color.argb(92, 24, 16, 20); c.drawRoundRect(0f, 0f, width.toFloat(), height.toFloat(), 24 * d, 24 * d, p)
+        p.color = Color.argb(190, 255, 255, 255); c.drawRoundRect(from, 21 * d, from + long, 24 * d, 2 * d, 2 * d, p)
+        p.textSize = 13 * d; p.typeface = Style.letters(context, 600)
+        for ((k, m) in l.withIndex()) {
+            val x = from + long * k / n; p.color = if (camera.allows(m)) -1 else Color.argb(90, 255, 255, 255)
+            p.clearShadowLayer(); c.drawRoundRect(x - 1.5f * d, 15 * d, x + 1.5f * d, 30 * d, 2 * d, 2 * d, p)
+            if (abs(at * n - k) > .01f) { p.setShadowLayer(3 * d, 0f, d, Color.argb(170, 0, 0, 0)); c.drawText(name(m), x, 50 * d, p) }
+        }
+        p.clearShadowLayer(); val x = from + long * at; p.color = Style.accent; c.drawRoundRect(x - 27 * d, 7.5f * d, x + 27 * d, 37.5f * d, 15 * d, 15 * d, p)
+        p.color = Style.dark; p.textSize = 15 * d; p.typeface = Style.letters(context, 700); c.drawText(name(z), x, 28 * d, p)
+    }
+    private fun slide(x: Float) {
+        val l = camera.marks(); val n = l.size - 1; if (n < 1) return
+        val step = long / n; var at = ((x - from) / step).coerceIn(0f, n.toFloat()); val mark = Math.round(at)
+        if (abs(at - mark) * step < 9 * d) at = mark.toFloat()
+        val i = at.toInt().coerceAtMost(n - 1); camera.zoomTo(l[i] + (l[i + 1] - l[i]) * (at - i)); refresh()
+    }
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { dragging = true; wake(); held(true); slide(e.x) }
+            MotionEvent.ACTION_MOVE -> if (dragging) slide(e.x)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (dragging) { dragging = false; wake(); held(false) }
+        }
+        return true
+    }
+    companion object { fun name(z: Float) = String.format(java.util.Locale.US, "%.1f", z).removeSuffix(".0") + "x" }
 }
 
 /** Round means avatar: a face in a ring. */

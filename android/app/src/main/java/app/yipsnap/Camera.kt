@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** One camera picture together with the face found in exactly that picture. */
@@ -63,7 +64,7 @@ class Frame(val picture: Bitmap, val turn: Int, val mirror: Boolean, val taken: 
 }
 
 /** Camera to tracker. One thread copies pictures so the camera never waits, a second one follows the face. */
-class Camera(private val context: Context, private val owner: LifecycleOwner, private val onFrame: (Frame) -> Unit, private val onProblem: (String) -> Unit) {
+class Camera(private val context: Context, private val owner: LifecycleOwner, private val onFrame: (Frame) -> Unit, private val onZoom: (Boolean) -> Unit, private val onProblem: (String) -> Unit) {
     private val copier = Executors.newSingleThreadExecutor { Thread(it, "copy") }
     private val follower = Executors.newSingleThreadExecutor { Thread(it, "track") }
     private val queued = AtomicInteger(0)
@@ -77,7 +78,7 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     private var count = 0
     @Volatile var came = 0; private set
     @Volatile var skipped = 0; private set
-    fun note() = "camera $came starts $session skipped $skipped queued ${queued.get()} made $made spare ${spare.size} exposure $exposure focus ${if (auto) "auto" else "by hand"}${if (locked) " locked" else ""} lens $lens of $nearest aimed $result"
+    fun note() = "camera $came starts $session skipped $skipped queued ${queued.get()} made $made spare ${spare.size} zoom ${"%.2f".format(Locale.US, now)} of ${"%.2f".format(Locale.US, zoom)}${if (wide) " wide" else ""} exposure $exposure focus ${if (auto) "auto" else "by hand"}${if (locked) " locked" else ""} lens $lens of $nearest aimed $result"
     @Volatile private var closed = false
     @Volatile var front = true; private set
     @Volatile private var session = 0
@@ -102,13 +103,16 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     @OptIn(ExperimentalCamera2Interop::class)
     fun start(useFront: Boolean, large: Boolean) {
-        front = useFront; val id = ++session
+        if (useFront != front) { zoom = 1f; now = 1f; wide = false; live = null }
+        front = useFront; big = large; val id = ++session; main.removeCallbacks(change)
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             if (closed || id != session) return@addListener
             try {
                 val provider = future.get()
-                val choice = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                if (!useFront && other == null) other = findWidest()
+                val choice = if (useFront) CameraSelector.DEFAULT_FRONT_CAMERA else if (wide) CameraSelector.Builder().requireLensFacing(CameraSelector.LENS_FACING_BACK)
+                    .addCameraFilter { l -> l.filter { Camera2CameraInfo.from(it).cameraId == other?.id } }.build() else CameraSelector.DEFAULT_BACK_CAMERA
                 val builder = ImageAnalysis.Builder().setResolutionSelector(ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                         .setResolutionStrategy(ResolutionStrategy(Trial.size ?: if (large) Size(1920, 1080) else Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
@@ -130,7 +134,10 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
                     ready(provider.bindToLifecycle(owner, choice, analysis, c), analysis); stills = c; return@addListener
                 } catch (_: Exception) { provider.unbindAll() } // this phone cannot do both at once: pictures then come from the live view
                 ready(provider.bindToLifecycle(owner, choice, analysis), analysis)
-            } catch (e: Exception) { onProblem("The camera could not start: ${e.message}") }
+            } catch (e: Exception) {
+                if (wide) { other = Lens("", 1f); wide = false; zoom = 1f; now = 1f; start(useFront, large); onZoom(true) } // the wide lens cannot be used on this phone
+                else onProblem("The camera could not start: ${e.message}")
+            }
         }, ContextCompat.getMainExecutor(context))
     }
 
@@ -153,14 +160,74 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
     val canFocus get() = nearest > 0
 
     // Android forgets exposure and focus whenever the camera closes, so they are set again each time it opens.
-    private val opening = Observer<CameraState> { if (it.type == CameraState.Type.OPEN) { expose(); hold() } }
+    private val opening = Observer<CameraState> { if (it.type == CameraState.Type.OPEN) { expose(); hold(); magnify() } }
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun ready(c: androidx.camera.core.Camera, a: ImageAnalysis) {
         live = c; eye = a
         nearest = try { Camera2CameraInfo.from(c.cameraInfo).getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f } catch (_: Exception) { 0f }
         c.cameraInfo.cameraState.removeObserver(opening); c.cameraInfo.cameraState.observe(owner, opening)
-        expose(); hold()
+        c.cameraInfo.zoomState.value?.let { low = it.minZoomRatio; high = it.maxZoomRatio }
+        now = reach(); expose(); hold(); magnify(); onZoom(false); if (!lensFits()) zoomTo(zoom)
+    }
+
+    // ---------- zoom; all of this runs on the main thread ----------
+    /** A lens at the back that sees more than the normal one. `size` is how large things look through it, compared with the normal lens. */
+    private class Lens(val id: String, val size: Float)
+    private var other: Lens? = null
+    private var big = false
+    private var wide = false // the wide lens is in use
+    private var low = 1f; private var high = 1f // what the lens in use can do by itself
+    /** What is wanted. The camera glides there, so that a video does not jump. */
+    var zoom = 1f; private set
+    private var now = 1f
+    private var last = 0L
+    /** A recording keeps its lens, because changing it stops the picture for a moment. */
+    var recording = false; set(v) {
+        if (field == v) return
+        field = v; main.removeCallbacks(change); if (!v && live != null) zoomTo(zoom)
+    }
+    private val unit get() = if (wide) other?.size ?: 1f else 1f
+    private val widestView get() = if (front) 1f else other?.size ?: 1f
+    private val least get() = if (wide || !recording) minOf(low * unit, widestView) else low
+    private val most get() = if (wide && !recording) MOST else minOf(MOST, high * unit)
+    fun allows(z: Float) = z > least - .01f && z < most + .01f
+    /** Where the slider has marks: the widest view, then 1, 2, 3 and 4. Fewer than two mean that this camera cannot zoom. */
+    fun marks(): List<Float> { val w = minOf(low * unit, widestView); return (if (w < .95f) listOf(w) else emptyList()) + (1..MOST.toInt()).map { it.toFloat() }.filter { it < most + .01f } }
+    /** The nearest the lens in use can come to what is wanted. */
+    private fun reach() = zoom.coerceIn(low * unit, maxOf(low, high) * unit)
+
+    fun zoomTo(z: Float) {
+        zoom = z.coerceIn(least, maxOf(least, most))
+        if (live == null) return
+        // Below 1 the wide lens takes over, but only after a moment, so that passing by does not switch to and fro.
+        if (!lensFits()) { if (!main.hasCallbacks(change)) main.postDelayed(change, 150) } else main.removeCallbacks(change)
+        main.removeCallbacks(glide); glide.run()
+    }
+    private fun lensFits() = front || recording || widestView > .95f || wide == zoom < .995f
+    private val change = Runnable { if (!closed && !lensFits()) { wide = !wide; onZoom(true); live = null; start(front, big) } }
+    private val glide = object : Runnable {
+        override fun run() {
+            if (closed || live == null) return
+            val t = SystemClock.uptimeMillis(); val wait = last + 33 - t
+            if (wait > 0) { main.postDelayed(this, wait); return }
+            last = t; val to = reach(); val left = to / now
+            if (left in .995f..1.005f) now = to else { now *= left.pow(.35f); main.postDelayed(this, 33) }
+            magnify()
+        }
+    }
+    private fun magnify() { live?.cameraControl?.setZoomRatio((now / unit).coerceIn(low, maxOf(low, high))) }
+
+    /** Compares how much the lenses at the back see. */
+    private fun findWidest(): Lens {
+        val m = context.getSystemService(CameraManager::class.java)
+        fun view(id: String): Float? = try {
+            val c = m.getCameraCharacteristics(id); val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull(); val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK || f == null || s == null) null else s.width / f
+        } catch (_: Exception) { null }
+        val all = try { m.cameraIdList.mapNotNull { id -> view(id)?.let { id to it } } } catch (_: Exception) { emptyList() }
+        val normal = all.firstOrNull() ?: return Lens("", 1f); val w = all.maxBy { it.second }; val size = normal.second / w.second
+        return if (size < .85f) Lens(w.first, size) else Lens("", 1f)
     }
 
     /** Passes the Exposure slider on. */
@@ -265,6 +332,9 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         follower.execute { tracker?.close(); tracker = null }; follower.shutdown()
     }
 }
+
+/** The closest that zooming goes. Beyond this the picture would be too soft. */
+private const val MOST = 4f
 
 /** Every lens this phone shows to other apps, for "Copy results". Some phones leave lenses out of their own list, so other numbers are asked for as well. */
 fun lenses(context: Context): String {

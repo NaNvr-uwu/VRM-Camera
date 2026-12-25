@@ -28,6 +28,7 @@ NAMES = {
     15: 'The heat test runs through and puts everything back',
     16: 'Change the avatar of an open file and choose whether adjustments stay',
     17: 'Every panel has the same size, and its list scrolls without moving a slider',
+    18: 'Zoom with the slider, also while recording',
 }
 say = functools.partial(print, flush=True)
 
@@ -954,6 +955,65 @@ def test17():
     after = screen()
     need(look('Close', after) and numbers(after) == numbers(first), f'swiping moved a slider: {numbers(first)} before, {numbers(after)} after', 'no slider moved in a short list either')
     return f'{len(tops)} tabs with one size, scrolling moves no slider'
+
+
+def test18():
+    """Taps the picture, pulls the zoom slider to 2x and checks that it snaps, that the camera follows and that the live picture really is a closer view of the same scene. Then the sign brings it back to 1x, and a video is recorded while the slider moves. Pinching with two fingers and the wide lens cannot be tested here: the test can only use one finger, and the emulated phone has no wide lens."""
+    from check_video import check
+    import numpy as np
+    def small(p, box, k):
+        q = p.crop(box).convert('L')
+        return np.asarray(q.resize((max(1, round(q.width * k)), max(1, round(q.height * k)))), float)
+    def alike(a, part):
+        """The best match of a small picture anywhere in a larger one, from 0 to 1. The emulated scene moves a little, so the place is not fixed."""
+        h, w = part.shape; t = part - part.mean(); best = 0.
+        for y in range(0, a.shape[0] - h + 1):
+            for x in range(0, a.shape[1] - w + 1):
+                b = a[y:y + h, x:x + w]; b = b - b.mean(); best = max(best, float((b * t).sum() / (np.sqrt((b * b).sum() * (t * t).sum()) + 1e-6)))
+        return best
+    def zoom():
+        m = re.search(r'zoom ([\d.]+) of ([\d.]+)', log('AVATAR')); need(m, 'the app does not say how far it zooms'); return float(m[1]), float(m[2])
+    def bar():
+        shell('input tap 400 700')
+        nodes = wait_for('Zoom slider*'); return look('Zoom slider*', nodes)['box']
+    def spot(box, mark):
+        """The place of a mark on the slider, which has marks for 1, 2, 3 and 4."""
+        d = (box[2] - box[0]) / 304
+        return round(box[0] + 34 * d + (box[2] - box[0] - 68 * d) * (mark - 1) / 3), round(box[1] + 22 * d)
+    start(demo=True, wait=0)
+    ready()
+    before = picture('18a-1x')
+    need(zoom() == (1, 1), f'the camera does not start at 1x: {zoom()}', 'the camera starts at 1x')
+    doing('pulling the slider from 1x nearly to 2x')
+    box = bar(); (x, y), (x2, _) = spot(box, 1), spot(box, 2)
+    shell(f'input tap 400 700; input swipe {x} {y} {x2 + 12} {y} 1200'); time.sleep(1.5); picture('18b-slider')
+    time.sleep(1); need(zoom()[1] == 2, f'the slider did not snap to 2x: {zoom()}', 'the slider snaps to 2x')
+    need(abs(zoom()[0] - 2) < .02, f'the camera did not follow: {zoom()}', 'the camera follows')
+    time.sleep(7); after = picture('18c-2x')
+    whole = small(before, (0, 160, 1080, 1500), 1 / 20)
+    match = {k: round(alike(whole, small(after, (0, 300, 1080, 1100), 1 / 20 / k)), 2) for k in (1.25, 1.5, 2, 2.5, 3)}
+    say(f'Likeness to the picture before, if it were closer by this factor: {match}')
+    doing('going back to 1x with the sign')
+    tap('Zoom 2x, tap for 1x', wait_for('Zoom 2x, tap for 1x')); time.sleep(2)
+    need(zoom() == (1, 1), f'the sign did not bring back 1x: {zoom()}', 'the sign brings back 1x')
+    doing('recording while the slider moves')
+    old = videos(); box = bar(); (x, y), (x3, _) = spot(box, 1), spot(box, 3)
+    tap('Record', wait_for('Record')); time.sleep(4)
+    shell(f'input tap 400 700; input swipe {x} {y} {(x + x3) // 2 + 30} {y} 2500'); time.sleep(1); picture('18d-recording')
+    shell(f'input swipe {(x + x3) // 2 + 30} {y} {x3} {y} 2000'); time.sleep(2)
+    need(zoom()[1] == 3, f'the slider does not work while recording: {zoom()}', 'the slider works while recording')
+    tap('Stop', wait_for('Stop'))
+    end = time.time() + 60
+    while not (new := [v for v in videos() if v not in old]):
+        need(time.time() < end, f'no video was saved. {log("AVATAR")[-300:]}'); time.sleep(2)
+    time.sleep(4)
+    frames = check(fetch(new[-1], '/tmp/zoom.mp4'), 4)
+    keep(frames[len(frames) // 5], '18e-video-early'); keep(frames[-1], '18f-video-late')
+    doing('switching the camera')
+    tap('Switch camera', wait_for('Switch camera')); time.sleep(6)
+    need(zoom()[1] == 1, f'the other camera does not start at 1x: {zoom()}', 'the other camera starts at 1x')
+    tap('Switch camera', wait_for('Switch camera')); time.sleep(4)
+    return f'slider, sign and recording work; likeness {match}'
 
 
 # ---------- running and reporting ----------

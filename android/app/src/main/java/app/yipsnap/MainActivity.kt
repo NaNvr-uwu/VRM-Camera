@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var prefs: SharedPreferences
     private lateinit var stage: Stage
     private lateinit var camera: Camera
+    private lateinit var zoomBar: ZoomBar
+    private lateinit var zoomSign: TextView
     private lateinit var message: TextView
     private lateinit var metrics: TextView
     private val main = Handler(Looper.getMainLooper())
@@ -81,7 +83,7 @@ class MainActivity : ComponentActivity() {
         if (intent.hasExtra("hd")) prefs.edit().putBoolean("hd", intent.getBooleanExtra("hd", false)).apply()
         mode = prefs.getInt("mode", 0)
         stage = Stage(this) { camera.giveBack(it) }
-        camera = Camera(this, this, ::arrived) { t -> runOnUiThread { problem = t; message.text = t } }
+        camera = Camera(this, this, ::arrived, ::zoomed) { t -> runOnUiThread { problem = t; message.text = t } }
         enableEdgeToEdge(androidx.activity.SystemBarStyle.dark(Color.TRANSPARENT), androidx.activity.SystemBarStyle.dark(Color.TRANSPARENT))
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         stage.hideLost = prefs.getBoolean("hide", true); stage.avatarOn = prefs.getBoolean("shown", true)
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
         Recorder.testNoEnd = intent.getBooleanExtra("noend", false) // for the automatic test
     }
     override fun onResume() { super.onResume(); stage.onResume(); seenNow = true; listen() }
-    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); heat?.finish("stopped, the app was left"); ring.hide(); camera.letGo(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
+    override fun onPause() { prefs.edit().putString("habits", Face.habits.write()).apply(); if (count > 0) stopCount(); if (stage.recorder != null) stop(); heat?.finish("stopped, the app was left"); hideAim(); camera.letGo(); seenNow = false; deaf(); player?.pause(); stage.onPause(); super.onPause() }
     override fun onDestroy() { main.removeCallbacksAndMessages(null); camera.close(); files.shutdown(); clip?.cancel = true; photo?.cancel = true; clips.execute { photos.close() }; clips.shutdown(); thumbs.shutdown(); super.onDestroy() }
 
     /** Called by the tracker for every picture. */
@@ -230,23 +232,39 @@ class MainActivity : ComponentActivity() {
         flash = View(this).apply { setBackgroundColor(-1); alpha = 0f; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         page = FrameLayout(this).apply { setBackgroundColor(Style.page); visibility = View.GONE; isClickable = true }
         stage.contentDescription = "Camera picture"
-        ring = FocusRing(this, { ev -> Settings["ev"] = ev; prefs.edit().putFloat("s-ev", ev).apply(); camera.expose() }) { camera.letGo() }
-        var x = -1f; var y = -1f
-        stage.setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) { x = e.x; y = e.y }; false }
+        ring = FocusRing(this, { ev -> Settings["ev"] = ev; prefs.edit().putFloat("s-ev", ev).apply(); camera.expose(); zoomBar.wake() }) { camera.letGo() }
+        zoomBar = ZoomBar(this, camera) { on ->
+            if (on && !ring.locked) { if (ring.visibility == View.VISIBLE) { ring.hide(); camera.letGo() } } else ring.veil(on) }.apply { left = { showZoom() } }
+        zoomSign = label("", 16f, 600).apply { gravity = Gravity.CENTER; minWidth = dp(64); setPadding(dp(14), 0, dp(14), 0); background = Style.box(Style.firm, dp(22).toFloat()); visibility = View.GONE; asButton(); setOnClickListener { camera.zoomTo(1f); showZoom() } }
+        var x = -1f; var y = -1f; var apart = 0f; var zoom0 = 1f; var two = false
+        fun span(e: android.view.MotionEvent) = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+        stage.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> { x = e.x; y = e.y; two = false }
+                // A second finger zooms: the first one no longer counts as a tap or a hold.
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2 && zooming()) {
+                    if (!two) { two = true; val c = android.view.MotionEvent.obtain(e); c.action = android.view.MotionEvent.ACTION_CANCEL; v.onTouchEvent(c); c.recycle() }
+                    apart = span(e); zoom0 = camera.zoom
+                    if (!ring.locked) { if (ring.visibility == View.VISIBLE) { ring.hide(); camera.letGo() }; zoomBar.hide() }
+                } else apart = 0f
+                android.view.MotionEvent.ACTION_MOVE -> if (two && apart > 0 && e.pointerCount == 2) { val z = zoom0 * span(e) / apart; camera.zoomTo(if (z in .96f..1.04f) 1f else z); showZoom() }
+                android.view.MotionEvent.ACTION_POINTER_UP -> apart = 0f
+            }
+            two }
         stage.setOnClickListener { if (opened.isNotEmpty()) open("") else aim(x, y, false) }
         stage.setOnLongClickListener { if (opened.isEmpty()) aim(x, y, true); true }
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(20, 10, 14)); clipChildren = false
-            addView(stage, FrameLayout.LayoutParams(-1, -1)); addView(shade, FrameLayout.LayoutParams(-1, dp(330), Gravity.BOTTOM)); addView(big, FrameLayout.LayoutParams(-1, -1)); addView(ring, FrameLayout.LayoutParams(-1, -1)); addView(flash, FrameLayout.LayoutParams(-1, -1))
+            addView(stage, FrameLayout.LayoutParams(-1, -1)); addView(shade, FrameLayout.LayoutParams(-1, dp(330), Gravity.BOTTOM)); addView(big, FrameLayout.LayoutParams(-1, -1)); addView(ring, FrameLayout.LayoutParams(-1, -1)); addView(zoomBar, FrameLayout.LayoutParams(minOf(dp(304), resources.displayMetrics.widthPixels - dp(28)), dp(62), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)); addView(zoomSign, FrameLayout.LayoutParams(-2, dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL)); addView(flash, FrameLayout.LayoutParams(-1, -1))
             addView(notes, FrameLayout.LayoutParams(-1, -2, Gravity.TOP)); addView(dock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)); addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             addView(waiting, FrameLayout.LayoutParams(-1, -1)); addView(page, FrameLayout.LayoutParams(-1, -1)) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, i ->
             val b = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()); val keys = i.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            insetTop = b.top; insetBottom = b.bottom; stage.topEdge = b.top
+            insetTop = b.top; insetBottom = b.bottom; stage.topEdge = b.top; zoomSign.translationY = (b.top + dp(56)).toFloat()
             notes.setPadding(dp(16), b.top + dp(6), dp(16), 0); dock.setPadding(b.left, 0, b.right, b.bottom + dp(8)); page.setPadding(b.left, b.top, b.right, b.bottom); waiting.setPadding(b.left + dp(16), b.top, b.right + dp(16), b.bottom)
             sheet.layoutParams = (sheet.layoutParams as FrameLayout.LayoutParams).apply { setMargins(dp(8) + b.left, 0, dp(8) + b.right, b.bottom + dp(78)) }
             sheet.post { sheet.translationY = if (keys > 0) -maxOf(0, keys - b.bottom - dp(70)).toFloat() else 0f } // typing a number keeps its field in sight
             i }
-        dock.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ -> stage.floor = b - t }
+        dock.addOnLayoutChangeListener { _, _, t, _, b, _, _, _, _ -> stage.floor = b - t; zoomBar.translationY = (t - b - dp(6)).toFloat(); ring.below = b - t + dp(74) }
         drawAvatars()
         return root
     }
@@ -260,7 +278,8 @@ class MainActivity : ComponentActivity() {
         clipRow.visibility = if (!editing) View.GONE else if (opened.isEmpty()) View.VISIBLE else View.INVISIBLE
         for (v in quietOnes) v.visibility = if (busy) View.INVISIBLE else View.VISIBLE
         for (v in arrayOf(flip, tools)) { v.isEnabled = mode < 2; v.imageAlpha = if (mode < 2) 255 else 82 } // no camera is used to open a file, but nothing moves
-        if (!aiming()) dropAim() else if (camera.locked && ring.visibility != View.VISIBLE) ring.again()
+        if (!aiming()) dropAim() else if (camera.locked && ring.visibility != View.VISIBLE) { ring.again(); zoomBar.show(true) }
+        camera.recording = rec || starting; showZoom()
         for (i in 0 until modes.childCount) (modes.getChildAt(i) as TextView).apply { isSelected = i == mode; setTextColor(if (i == mode) Style.dark else Color.argb(224, 255, 255, 255)); background = Style.box(if (i == mode) Style.accent else Color.TRANSPARENT, dp(19).toFloat()) }
         for (v in arrayOf(stills, place)) v.visibility = if (photo != null) View.GONE else View.VISIBLE
         saveButton.text = if (photo != null) "Save picture" else "Save video"
@@ -281,7 +300,15 @@ class MainActivity : ComponentActivity() {
 
     // Tapping the picture focuses there; holding also locks. Not while a panel, a file or a countdown is on the screen.
     private fun aiming() = opened.isEmpty() && !editing && mode < 2 && count == 0 && !coaching
+    private fun hideAim() { ring.hide(); zoomBar.hide() }
+    /** Two fingers zoom; that works during a countdown too. */
+    private fun zooming() = opened.isEmpty() && !editing && mode < 2 && !coaching && !snapping
+    /** The small sign with the zoom, shown while the slider is not. */
+    private fun showZoom() { zoomBar.refresh(); val t = ZoomBar.name(camera.zoom); zoomSign.text = t; zoomSign.contentDescription = "Zoom $t, tap for 1x"; zoomSign.visibility = if (t != "1x" && zooming() && zoomBar.visibility != View.VISIBLE) View.VISIBLE else View.GONE }
+    /** The camera has started, or its lens is about to change, which also ends a lock. */
+    private fun zoomed(change: Boolean) { if (change && ring.locked) { ring.hide(); if (zoomBar.visibility == View.VISIBLE) zoomBar.show(false) }; showZoom() }
     private fun dropAim() {
+        zoomBar.hide()
         if (ring.visibility != View.VISIBLE) return
         ring.hide(); if (camera.locked) return
         // A picture with the timer should still get the focus that was tapped before.
@@ -290,7 +317,7 @@ class MainActivity : ComponentActivity() {
     private fun aim(x: Float, y: Float, lock: Boolean) {
         if (!aiming() || snapping) return
         val at = stage.under(x, y) ?: return; val was = camera.locked
-        ring.show(x, y, lock); if (lock) stage.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        ring.show(x, y, lock); zoomBar.show(lock); showZoom(); if (lock) stage.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         camera.aim(at, lock) { if (!camera.auto) keepSlider("distance") }
         if (lock) say("Focus and exposure locked", 1800) else if (was) say("Lock released", 1500)
     }
@@ -649,7 +676,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---------- recording ----------
-    private fun startCamera() { ring.hide(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
+    private fun startCamera() { hideAim(); camera.letGo(); camera.start(prefs.getBoolean("front", true), prefs.getBoolean("hd", false)) }
     /** What the round button does: 0 records a video, 1 takes a picture, 2 opens a file. */
     private var mode = 0
     private fun choose(m: Int) {
