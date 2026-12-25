@@ -489,6 +489,8 @@ def test9():
     info = shell(f'dumpsys package {APP}')
     found = re.search(r'versionCode=(\d+)', info)[1], re.search(r'versionName=(\S+)', info)[1]
     need(found == wanted.groups(), f'the phone shows version {found}, expected {wanted.groups()}', f'version {found[1]}')
+    asked = shell(f'dumpsys package {APP}').split('requested permissions:')[1].split('install permissions:')[0]
+    need('CAMERA' in asked and 'INTERNET' not in asked and 'NETWORK_STATE' not in asked, f'the app asks for more than it should: {asked.split()}', 'no internet permission')
     doing("opening the page about the app in the phone's settings")
     shell(f'am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{APP}')
     nodes = wait_for('YipSnap')
@@ -819,6 +821,7 @@ def test15():
     need('Heat test finished' in lines[-1], f'the heat test did not run to its end: {lines[-1]}')
     parts = [l for l in lines if re.match(r'\d+ .*processor \d+ %', l)]
     need([int(l.split()[0]) for l in parts] == list(range(1, 14)), f'only {len(parts)} of 13 parts gave numbers', 'all 13 parts gave numbers')
+    need(not any('not possible' in l for l in parts), 'a way of tracking did not work', 'tracking works on one and on two threads')
     doing('checking that everything is back to normal')
     time.sleep(12)
     need(videos() == before, 'the test recording was not deleted', 'the test recording is deleted')

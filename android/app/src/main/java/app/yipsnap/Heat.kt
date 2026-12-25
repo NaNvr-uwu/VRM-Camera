@@ -25,7 +25,9 @@ object Trial {
     @Volatile var stills = true
     @Volatile var tracking = true
     @Volatile var avatar = true
-    fun normal() { size = null; stills = true; tracking = true; avatar = true }
+    /** The avatar's layer as large as the picture, as it was up to 0.29. */
+    @Volatile var whole = false
+    fun normal() { size = null; stills = true; tracking = true; avatar = true; whole = false }
 }
 
 /**
@@ -33,13 +35,15 @@ object Trial {
  * time and the pictures per second. Runs on the main thread. Nothing it records is kept, and the results hold numbers only.
  */
 class Heat(private val activity: Activity, private val stage: Stage, private val camera: Camera, private val seconds: Int, private val soft: Boolean, private val say: (String) -> Unit, private val keep: (String) -> Unit, private val done: (String) -> Unit) {
-    private class Part(val name: String, val size: Size = FULL, val stills: Boolean = true, val tracking: Boolean = true, val avatar: Boolean = true, val calm: Boolean = false, val film: Boolean = false, val off: Boolean = false, val chip: Boolean = false)
+    private class Part(val name: String, val size: Size = FULL, val stills: Boolean = true, val tracking: Boolean = true, val avatar: Boolean = true, val calm: Boolean = false, val film: Boolean = false, val off: Boolean = false, val chip: Boolean = false, val threads: Int = 0, val whole: Boolean = false)
     // The normal picture comes back in between, because a warming phone changes all numbers a little.
+    // What matters most runs twice, because single numbers can be off by a few tenths of a watt.
     private val parts = listOf(
-        Part("normal 1080p"), Part("no large-picture stream", stills = false), Part("tracking paused", tracking = false),
-        Part("normal 1080p"), Part("avatar paused", avatar = false), Part("screen at 60 Hz", calm = true), Part("720p", size = Size(1280, 720)),
-        Part("normal 1080p"), Part("small picture 640x360", size = Size(640, 360)), Part("recording 1080p", film = true), Part("camera off", off = true),
-        Part("normal 1080p"), Part("tracking on the graphics chip", chip = true)) // last, because some phones cannot do this
+        Part("normal 1080p"), Part("tracking on 2 threads", threads = 2), Part("tracking on 1 thread", threads = 1),
+        Part("normal 1080p"), Part("avatar layer as large as the picture", whole = true),
+        Part("normal 1080p"), Part("tracking on 2 threads", threads = 2), Part("tracking on 1 thread", threads = 1),
+        Part("normal 1080p"), Part("avatar layer as large as the picture", whole = true),
+        Part("720p", size = Size(1280, 720)), Part("recording 1080p", film = true), Part("camera off", off = true))
     private val main = Handler(Looper.getMainLooper())
     private val power = activity.getSystemService(PowerManager::class.java)
     private val battery = activity.getSystemService(BatteryManager::class.java)
@@ -60,9 +64,9 @@ class Heat(private val activity: Activity, private val stage: Stage, private val
     private fun next() {
         if (++at >= parts.size) { finish("finished"); return }
         val p = parts[at]; val b = before; before = p; second = 0
-        Trial.tracking = p.tracking; Trial.avatar = p.avatar; Trial.size = p.size; Trial.stills = p.stills
+        Trial.tracking = p.tracking; Trial.avatar = p.avatar; Trial.size = p.size; Trial.stills = p.stills; Trial.whole = p.whole
         screen(if (p.calm) 60f else 0f)
-        if (p.chip != (b?.chip ?: false)) camera.engine(p.chip)
+        if (p.chip != (b?.chip ?: false) || p.threads != (b?.threads ?: 0)) camera.engine(p.chip, p.threads)
         if (p.off) { camera.stop(); stage.forgetFrames() }
         else if (b == null || b.off || b.size != p.size || b.stills != p.stills) { stage.forgetFrames(); camera.start(camera.front, true) }
         // Kept before the part begins, so that the results survive even if the phone cannot do this part at all.
@@ -112,7 +116,7 @@ class Heat(private val activity: Activity, private val stage: Stage, private val
             at + 1, p.name, ma * v, ma, (b.cpu - a.cpu) * 100f / ms, mean(shown), mean(tracked), b.skipped - a.skipped, b.came - a.came, b.dropped - a.dropped, s.tracking, s.draw, a.warm, b.warm,
             power.currentThermalStatus, room, stage.display?.refreshRate ?: 0f, if (shown.isEmpty()) 0 else faces * 100 / shown.size,
             CORES.indices.joinToString("/") { i -> "%.1f".format(Locale.US, clocks.map { it[i] }.average()) }, busy.joinToString(", ") { "${it.key} ${Math.round(it.value)}" },
-            (if (p.chip) camera.trouble?.let { ", not possible: $it" } else null) ?: "")
+            (if (p.chip || p.threads > 0) camera.trouble?.let { ", not possible: $it" } else null) ?: "")
         android.util.Log.i("HEAT", lines.last())
         keep(lines.joinToString("\n"))
     }
@@ -135,7 +139,7 @@ class Heat(private val activity: Activity, private val stage: Stage, private val
         if (ended) return
         ended = true; main.removeCallbacksAndMessages(null)
         stage.stopRecording(); Trial.normal(); screen(0f)
-        if (before?.chip == true) camera.engine(false)
+        if (before?.chip == true || (before?.threads ?: 0) > 0) camera.engine(false)
         lines += "Heat test $why"
         android.util.Log.i("HEAT", lines.last())
         keep(lines.joinToString("\n")); done(why)

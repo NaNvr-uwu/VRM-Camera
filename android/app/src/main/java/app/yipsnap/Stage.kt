@@ -104,7 +104,7 @@ class Stage(context: Context, private val giveBack: (Bitmap) -> Unit) : GLSurfac
     override fun onDrawFrame(gl: GL10?) {
         val t0 = System.nanoTime()
         val s = still; val f = s ?: due(true)
-        painter.graded = s == null
+        painter.graded = s == null; painter.tight = !Trial.whole
         if (f != null) {
             if (s == null || loaded !== s) { loaded = s; painter.picture(f.picture) }
             painter.size(f.w, f.h)

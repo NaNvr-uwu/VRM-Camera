@@ -754,6 +754,41 @@ class Track {
 /** The tracker assumes a camera with this opening angle, so its matrix can be used as it is. */
 const val FOV = 63.0
 
+/** The part of the picture that the avatar's layer covers, in pixels counted from the bottom left. Drawing only there saves power and looks the same. */
+class Box {
+    var x = 0; private set
+    var y = 0; private set
+    var w = 0; private set
+    var h = 0; private set
+    private var roomy = 0
+    fun whole(pw: Int, ph: Int) { x = 0; y = 0; w = pw; h = ph; roomy = 0 }
+
+    /** Lays the box around these points; `m` brings them to the picture. Steps of 16 and 64 pixels keep the small copies of the layer, used for soft edges and shadow, just as they would be for the whole picture. */
+    fun around(parts: List<Avatar.Part>, m: FloatArray, pw: Int, ph: Int) {
+        var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f
+        for (p in parts) { val l = p.line; var i = 0; while (i < l.size) {
+            val a = l[i]; val b = l[i + 1]; val c = l[i + 2]; i += 6
+            val d = m[3] * a + m[7] * b + m[11] * c + m[15]
+            if (d < 1f) { whole(pw, ph); return } // so close that it reaches the camera
+            val u = (m[0] * a + m[4] * b + m[8] * c + m[12]) / d; val v = (m[1] * a + m[5] * b + m[9] * c + m[13]) / d
+            if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v
+        } }
+        fun from(v: Float, size: Int) = Math.floorDiv((((v * .5f + .5f) * size).coerceIn(0f, size.toFloat()) - EDGE).toInt(), 16) * 16
+        fun long(start: Int, v: Float, size: Int) = ((((v * .5f + .5f) * size).coerceIn(0f, size.toFloat()) + EDGE).toInt() - start + 63) / 64 * 64
+        val nx = from(x0, pw); val ny = from(y0, ph); val nw = long(nx, x1, pw); val nh = long(ny, y1, ph)
+        // Growing happens at once, shrinking only after two seconds, because a new size costs a moment.
+        roomy = if (nw < w - 64 || nh < h - 64) roomy + 1 else 0
+        if (roomy > 60 || w == 0) { w = nw; h = nh; roomy = 0 } else { w = max(w, nw); h = max(h, nh) }
+        x = nx; y = ny
+        if (w.toLong() * h >= pw.toLong() * ph) whole(pw, ph)
+    }
+    /** The camera's view, narrowed to the box. */
+    fun view(p: FloatArray, pw: Int, ph: Int) = p.copyOf().also { r ->
+        for (c in 0..3) { r[c * 4] = p[c * 4] * pw / w + p[c * 4 + 3] * ((pw - 2f * x) / w - 1); r[c * 4 + 1] = p[c * 4 + 1] * ph / h + p[c * 4 + 3] * ((ph - 2f * y) / h - 1) }
+    }
+    private companion object { const val EDGE = 48 } // stays empty around the avatar, so nothing is cut off when it is blurred
+}
+
 object Shaders {
     const val HEAD_V = """#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec2 t;
@@ -787,7 +822,9 @@ void main(){ vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)
 precision highp float;
 in vec2 u; out vec4 o;
 uniform sampler2D film, layer; uniform vec3 turnX, turnY; uniform vec2 px, mid; uniform float soft, shadow, head, hide;
+uniform vec4 box; // from a place in the picture to one in the avatar's layer
 uniform vec4 grade; // contrast, saturation, then how much red and blue the white balance gives
+vec4 avatar(vec2 p, float lod) { return textureLod(layer, p * box.xy + box.zw, lod); }
 void main(){
   vec3 at = vec3(u.x, 1. - u.y, 1.); vec2 f = vec2(dot(turnX, at), dot(turnY, at));
   vec3 v;
@@ -796,12 +833,12 @@ void main(){
     for (int i = 0; i < 16; i++) v += textureLod(film, f + s * (vec2(i & 3, i >> 2) - 1.5) * .7, lod).rgb;
     v /= 16.;
   } else v = texture(film, f).rgb;
-  vec4 a = textureLod(layer, u, 0.);
-  float near = textureLod(layer, u, 3.).a;
+  vec4 a = avatar(u, 0.);
+  float near = avatar(u, 3.).a;
   if (soft > 0. && near > .001 && near < .999) {
     vec2 s = px * soft; a *= 4.;
-    a += (textureLod(layer, u + vec2(s.x, 0.), 0.) + textureLod(layer, u - vec2(s.x, 0.), 0.) + textureLod(layer, u + vec2(0., s.y), 0.) + textureLod(layer, u - vec2(0., s.y), 0.)) * 2.;
-    a += textureLod(layer, u + s, 0.) + textureLod(layer, u - s, 0.) + textureLod(layer, u + vec2(s.x, -s.y), 0.) + textureLod(layer, u + vec2(-s.x, s.y), 0.);
+    a += (avatar(u + vec2(s.x, 0.), 0.) + avatar(u - vec2(s.x, 0.), 0.) + avatar(u + vec2(0., s.y), 0.) + avatar(u - vec2(0., s.y), 0.)) * 2.;
+    a += avatar(u + s, 0.) + avatar(u - s, 0.) + avatar(u + vec2(s.x, -s.y), 0.) + avatar(u + vec2(-s.x, s.y), 0.);
     a /= 16.;
   }
   if (shadow > 0. && a.a < .999) {
@@ -809,7 +846,7 @@ void main(){
     float m = smoothstep(.12, .3, -q.y) * (1. - smoothstep(.22, .42, abs(q.x)));
     if (m > .001 && q.y > -1.) {
       float d = 0.; vec2 r = px * head * .07;
-      for (int i = 0; i < 12; i++) { float t = float(i) * .5236; d += textureLod(layer, u + vec2(0., px.y * head * .10) + vec2(cos(t), sin(t)) * r * ((i & 1) == 0 ? 1. : .5), 4.).a; }
+      for (int i = 0; i < 12; i++) { float t = float(i) * .5236; d += avatar(u + vec2(0., px.y * head * .10) + vec2(cos(t), sin(t)) * r * ((i & 1) == 0 ? 1. : .5), 4.).a; }
       v *= 1. - shadow * m * smoothstep(0., 1., d / 12.);
     }
   }

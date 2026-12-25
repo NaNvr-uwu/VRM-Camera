@@ -19,6 +19,9 @@ class Painter {
     var h = 0; private set
     private var headP = 0; private var mixP = 0; private var film = 0; private var layer = 0
     private var filmW = 0; private var filmH = 0
+    /** Draws the avatar on a layer just around it instead of one as large as the picture. */
+    var tight = false
+    private val box = Box(); private var layerW = 0; private var layerH = 0
     private val fbo = IntArray(2); private val rbo = IntArray(2); private val into = IntArray(1)
     private class Mesh(val vao: Int, val points: Int, val count: Int, val texture: Int, val part: Avatar.Part)
     private var meshes = emptyList<Mesh>()
@@ -29,7 +32,7 @@ class Painter {
     /** Call once whenever the drawing context is new. */
     fun start() {
         headP = program(Shaders.HEAD_V, Shaders.HEAD_F); mixP = program(Shaders.MIX_V, Shaders.MIX_F)
-        film = 0; layer = 0; filmW = 0; filmH = 0; w = 0; h = 0; into[0] = 0; meshes = emptyList(); fresh = true
+        film = 0; layer = 0; filmW = 0; filmH = 0; w = 0; h = 0; layerW = 0; layerH = 0; into[0] = 0; meshes = emptyList(); fresh = true
         G.glDisable(G.GL_DITHER)
     }
     fun setAvatar(a: Avatar?) { avatar = a; fresh = true }
@@ -50,13 +53,17 @@ class Painter {
 
     fun size(nw: Int, nh: Int) {
         if (w == nw && h == nh) return
+        w = nw; h = nh; box.whole(w, h); layer(w, h)
+    }
+    private fun layer(nw: Int, nh: Int) {
+        if (layerW == nw && layerH == nh) return
         if (layer != 0) { G.glDeleteTextures(1, intArrayOf(layer), 0); G.glDeleteFramebuffers(2, fbo, 0); G.glDeleteRenderbuffers(2, rbo, 0) }
-        w = nw; h = nh; bare = false
-        layer = texture(true); G.glTexStorage2D(G.GL_TEXTURE_2D, 32 - Integer.numberOfLeadingZeros(max(w, h)), G.GL_RGBA8, w, h)
+        layerW = nw; layerH = nh; bare = false
+        layer = texture(true); G.glTexStorage2D(G.GL_TEXTURE_2D, 32 - Integer.numberOfLeadingZeros(max(nw, nh)), G.GL_RGBA8, nw, nh)
         G.glGenFramebuffers(2, fbo, 0); G.glGenRenderbuffers(2, rbo, 0)
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0])
-        G.glBindRenderbuffer(G.GL_RENDERBUFFER, rbo[0]); G.glRenderbufferStorageMultisample(G.GL_RENDERBUFFER, 4, G.GL_RGBA8, w, h); G.glFramebufferRenderbuffer(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_RENDERBUFFER, rbo[0])
-        G.glBindRenderbuffer(G.GL_RENDERBUFFER, rbo[1]); G.glRenderbufferStorageMultisample(G.GL_RENDERBUFFER, 4, G.GL_DEPTH_COMPONENT24, w, h); G.glFramebufferRenderbuffer(G.GL_FRAMEBUFFER, G.GL_DEPTH_ATTACHMENT, G.GL_RENDERBUFFER, rbo[1])
+        G.glBindRenderbuffer(G.GL_RENDERBUFFER, rbo[0]); G.glRenderbufferStorageMultisample(G.GL_RENDERBUFFER, 4, G.GL_RGBA8, nw, nh); G.glFramebufferRenderbuffer(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_RENDERBUFFER, rbo[0])
+        G.glBindRenderbuffer(G.GL_RENDERBUFFER, rbo[1]); G.glRenderbufferStorageMultisample(G.GL_RENDERBUFFER, 4, G.GL_DEPTH_COMPONENT24, nw, nh); G.glFramebufferRenderbuffer(G.GL_FRAMEBUFFER, G.GL_DEPTH_ATTACHMENT, G.GL_RENDERBUFFER, rbo[1])
         G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glFramebufferTexture2D(G.GL_FRAMEBUFFER, G.GL_COLOR_ATTACHMENT0, G.GL_TEXTURE_2D, layer, 0)
     }
 
@@ -68,17 +75,21 @@ class Painter {
             if (!bare) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glGenerateMipmap(G.GL_TEXTURE_2D); bare = true }
             return
         }
-        bare = false
-        G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0]); G.glViewport(0, 0, w, h)
-        G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_BLEND)
-        G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT or G.GL_DEPTH_BUFFER_BIT)
         look.update(max(w, h))
         a?.bounce(head, dt)
-        if (a != null && head != null && on) {
-            a.move(shapes)
+        val shows = a != null && head != null && on
+        if (!shows && bare) return // still empty from last time
+        val model = if (shows) { a!!.move(shapes); a.place(head!!) } else null
+        val view = M4.perspective(FOV, w / h.toFloat(), 1f, 1000f)
+        if (model != null) { if (tight) box.around(a!!.parts, M4.mul(view, model), w, h) else box.whole(w, h); layer(box.w, box.h) }
+        bare = !shows
+        G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[0]); G.glViewport(0, 0, layerW, layerH)
+        G.glEnable(G.GL_DEPTH_TEST); G.glDisable(G.GL_BLEND)
+        G.glClearColor(0f, 0f, 0f, 0f); G.glClear(G.GL_COLOR_BUFFER_BIT or G.GL_DEPTH_BUFFER_BIT)
+        if (model != null) {
             G.glUseProgram(headP)
-            G.glUniformMatrix4fv(G.glGetUniformLocation(headP, "model"), 1, false, a.place(head), 0)
-            G.glUniformMatrix4fv(G.glGetUniformLocation(headP, "view"), 1, false, M4.perspective(FOV, w / h.toFloat(), 1f, 1000f), 0)
+            G.glUniformMatrix4fv(G.glGetUniformLocation(headP, "model"), 1, false, model, 0)
+            G.glUniformMatrix4fv(G.glGetUniformLocation(headP, "view"), 1, false, box.view(view, w, h), 0)
             G.glUniform3fv(G.glGetUniformLocation(headP, "uTint"), 1, look.tint, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uSun"), 1, look.sun, 0)
             G.glUniform1f(G.glGetUniformLocation(headP, "uColour"), look.colour); G.glUniform1f(G.glGetUniformLocation(headP, "uShade"), look.shade)
             G.glUniform1f(G.glGetUniformLocation(headP, "uDynamic"), look.dynamic); G.glUniform3fv(G.glGetUniformLocation(headP, "uShine"), 4, look.shine, 0); G.glUniform3fv(G.glGetUniformLocation(headP, "uGlow"), 3, look.glow, 0)
@@ -95,12 +106,12 @@ class Painter {
         }
         G.glDisable(G.GL_DEPTH_TEST); G.glDisable(G.GL_CULL_FACE)
         G.glBindFramebuffer(G.GL_READ_FRAMEBUFFER, fbo[0]); G.glBindFramebuffer(G.GL_DRAW_FRAMEBUFFER, fbo[1])
-        G.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, G.GL_COLOR_BUFFER_BIT, G.GL_NEAREST)
+        G.glBlitFramebuffer(0, 0, layerW, layerH, 0, 0, layerW, layerH, G.GL_COLOR_BUFFER_BIT, G.GL_NEAREST)
         G.glInvalidateFramebuffer(G.GL_READ_FRAMEBUFFER, 2, intArrayOf(G.GL_COLOR_ATTACHMENT0, G.GL_DEPTH_ATTACHMENT), 0)
         G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glGenerateMipmap(G.GL_TEXTURE_2D)
     }
 
-    /** The avatar's own layer as RGBA, bottom row first. */
+    /** The avatar's own layer as RGBA, bottom row first. Not with `tight`. */
     fun readHead(b: java.nio.ByteBuffer) { G.glBindFramebuffer(G.GL_FRAMEBUFFER, fbo[1]); G.glReadPixels(0, 0, w, h, G.GL_RGBA, G.GL_UNSIGNED_BYTE, b); b.position(0) }
 
     /** Puts picture and avatar together on the current surface, which is the screen or a video. */
@@ -113,7 +124,7 @@ class Painter {
         G.glTexParameteri(G.GL_TEXTURE_2D, G.GL_TEXTURE_MIN_FILTER, if (hide) G.GL_LINEAR_MIPMAP_LINEAR else G.GL_LINEAR); G.glUniform1f(u("hide"), if (hide) 1f else 0f)
         G.glActiveTexture(G.GL_TEXTURE1); G.glBindTexture(G.GL_TEXTURE_2D, layer); G.glUniform1i(u("layer"), 1); G.glActiveTexture(G.GL_TEXTURE0)
         val (tx, ty) = Shaders.turn(turn); G.glUniform3fv(u("turnX"), 1, tx, 0); G.glUniform3fv(u("turnY"), 1, ty, 0)
-        G.glUniform1f(u("mirror"), if (mirror) 1f else 0f); G.glUniform2f(u("px"), 1f / w, 1f / h)
+        G.glUniform1f(u("mirror"), if (mirror) 1f else 0f); G.glUniform2f(u("px"), 1f / w, 1f / h); G.glUniform4f(u("box"), w / layerW.toFloat(), h / layerH.toFloat(), -box.x / layerW.toFloat(), -box.y / layerH.toFloat())
         G.glUniform1f(u("soft"), if (plain) 0f else look.soft); G.glUniform1f(u("shadow"), if (plain) 0f else look.shadow)
         val warm = if (graded) Settings["white"] / 100 else 0f
         G.glUniform4f(u("grade"), if (graded) Settings["contrast"] / 100 else 1f, if (graded) Settings["saturation"] / 100 else 1f, 1 + warm * .25f, 1 - warm * .25f)

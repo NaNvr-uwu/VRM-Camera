@@ -87,13 +87,13 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
 
     private fun open() = try { tracker = Follower(context) } catch (e: Throwable) { onProblem("Face tracking could not start: ${e.message}") }
 
-    /** Why the graphics chip could not follow the face; null if it could. */
+    /** Why the way of tracking asked for did not work; null if it could. */
     @Volatile var trouble: String? = null; private set
-    /** For the heat test: follows the face on the graphics chip or, as usual, on the processor. */
-    fun engine(chip: Boolean) { trouble = null; follower.execute {
+    /** For the heat test: follows the face on the graphics chip, on this many parts of the processor or, as usual, as the library decides. */
+    fun engine(chip: Boolean, threads: Int = 0) { trouble = null; follower.execute {
         if (closed) return@execute
         tracker?.close(); tracker = null
-        if (chip) try { tracker = Follower(context, chip = true) } catch (e: Throwable) { trouble = e.message?.replace('\n', ' ')?.take(120) ?: "$e" }
+        if (chip || threads > 0) try { tracker = Follower(context, chip = chip, threads = threads) } catch (e: Throwable) { trouble = e.message?.replace('\n', ' ')?.take(120) ?: "$e" }
         if (tracker == null) open()
     } }
     private var lastFound: Found? = null

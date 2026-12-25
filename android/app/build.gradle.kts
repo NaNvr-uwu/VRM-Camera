@@ -13,7 +13,7 @@ android {
     defaultConfig {
         applicationId = "app.yipsnap"
         minSdk = 29; targetSdk = 36
-        versionCode = 28; versionName = "0.28"
+        versionCode = 30; versionName = "0.30"
         ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a") }
     }
     // The build on GitHub hands over the key. Without it the app stays unsigned and cannot be installed.
@@ -30,7 +30,7 @@ android {
 kotlin { jvmToolchain(17) }
 
 dependencies {
-    implementation("com.google.mediapipe:tasks-vision:1.3.0") // same version as the web app
+    implementation("com.google.mediapipe:tasks-vision:1.5.0")
     val camerax = "1.5.3"
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")
