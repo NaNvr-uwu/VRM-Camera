@@ -1167,11 +1167,11 @@ def test21():
     import numpy as np
     from PIL import Image
     def height(p):
-        """How tall the orange head is, in percent of the picture."""
+        """How high the top of the orange head reaches above a fixed line, in percent of the picture. The chin does not count, because the test face opens and closes its mouth."""
         a = np.asarray(p.convert('RGB')).astype(int)[:int(p.height * .62)]; r, g, b = np.moveaxis(a, 2, 0)
         rows = np.flatnonzero(((r > 170) & (r - g > 60) & (r - b > 90)).mean(1) > .04)
         need(len(rows), 'the orange head is not in the picture')
-        h = float((rows[-1] - rows[0]) / p.height * 100); say(f'The head is {h:.1f} % of the picture tall'); return h
+        h = float((len(a) - rows[0]) / p.height * 100); say(f'The head reaches {h:.1f} % up'); return h
     def shape(nodes, *more):
         tap('Style', nodes); p = wait_for('Looks', 'Shape', 'Close'); tap('Shape', p); return wait_for('Shape', 'Close', *more)
     def number(nodes, name='Ears 1'):
@@ -1220,7 +1220,7 @@ def test21():
     doing('starting again')
     start(demo=True); home = ready('Avatar: Avatar 1. Change'); time.sleep(2); picture('21k-after-a-restart')
     nodes = shape(home, 'Ears 1, exact number', '2 of 2'); need(number(nodes) == 100, f'after a restart the shape is at {number(nodes)} instead of 100', 'the shape is still there after a restart')
-    return f'head {low:.0f} % of the picture tall, {high:.0f} % with the shape; kept in a look, and changed for one photo only'
+    return f'head reaches {low:.0f} % up, {high:.0f} % with the shape; kept in a look, and changed for one photo only'
 
 
 # ---------- running and reporting ----------
