@@ -1057,7 +1057,8 @@ def test19():
     need(sum(n['text'] == 'Stays the same for the whole clip' for n in panel) == 2, 'quality and sound are not locked during the pause', 'quality and sound are locked'); tap('Close', panel)
     doing('cancelling the countdown')
     tap('Timer: off', nodes); nodes = wait_for('Timer: 3 seconds', 'Resume'); tap('Timer: 3 seconds', nodes); nodes = wait_for('Timer: 10 seconds', 'Resume')
-    tap('Resume', nodes, pause=0); picture('19d-countdown'); tap('Cancel', wait_for('Cancel', seconds=8))
+    left, right = look('Resume', nodes)['box'], look('Save', nodes)['box']  # the cancel button lies in the middle of these two; reading the screen first could outlast the countdown
+    tap('Resume', nodes, pause=.5); picture('19d-countdown'); shell(f'input tap {(left[0] + right[2]) // 2} {(left[1] + left[3]) // 2}'); say('Tapped the cancel button'); time.sleep(1.5)
     nodes = wait_for('Resume', 'Save', 'Timer: 10 seconds')
     need(shown(nodes) == (held, True), f'the clock did not wait: {held} s before, now {shown(nodes)}', 'the clock waited, and cancelling keeps the video paused')
     doing('going on')
