@@ -7,9 +7,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -37,9 +39,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
+import kotlin.math.atan
 import kotlin.math.sqrt
 
 /** One camera picture together with the face found in exactly that picture. */
@@ -259,4 +264,25 @@ class Camera(private val context: Context, private val owner: LifecycleOwner, pr
         closed = true; copier.shutdown()
         follower.execute { tracker?.close(); tracker = null }; follower.shutdown()
     }
+}
+
+/** Every lens this phone shows to other apps, for "Copy results". Some phones leave lenses out of their own list, so other numbers are asked for as well. */
+fun lenses(context: Context): String {
+    val m = context.getSystemService(CameraManager::class.java)
+    val open = try { m.cameraIdList.toList() } catch (e: Exception) { return "Lenses: not readable, $e" }
+    fun view(c: CameraCharacteristics): String {
+        val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS); val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        return f?.joinToString("/") { n -> "%.1f mm".format(Locale.US, n) + if (s == null) "" else " (%.0f°)".format(Locale.US, 2 * atan(s.width / 2.0 / n) * 180 / PI) } ?: "?"
+    }
+    val found = (open + (0..99).map { "$it" }).distinct().mapNotNull { id ->
+        try {
+            val c = m.getCameraCharacteristics(id)
+            val side = when (c.get(CameraCharacteristics.LENS_FACING)) { CameraCharacteristics.LENS_FACING_FRONT -> "front"; CameraCharacteristics.LENS_FACING_BACK -> "back"; else -> "other" }
+            val zoom = if (Build.VERSION.SDK_INT >= 30) c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { "${it.lower} to ${it.upper}" } else null
+            val parts = c.physicalCameraIds.joinToString("+")
+            val a = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            "$id${if (id in open) "" else " unlisted"} $side ${view(c)} ${a?.width()} × ${a?.height()} zoom ${zoom ?: "?"}, digital ${c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)}${if (parts.isEmpty()) "" else ", made of $parts"}"
+        } catch (_: Exception) { null }
+    }
+    return "Lenses: " + found.joinToString("; ")
 }

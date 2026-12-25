@@ -825,6 +825,10 @@ def test15():
     need(now_shown and int(now_shown[1]) > 0, 'the live picture stands still after the heat test', 'the live picture runs')
     home = wait_for('Settings', 'Your gallery')
     tap('Settings', home); tap('More', wait_for('More', 'Close')); wait_for('Heat test', 'Copy results'); picture('15c-where-it-is')
+    doing('checking that Copy results lists the lenses')
+    tap('Copy results', wait_for('Copy results'), pause=4)
+    say('  ' + log('LENSES'))
+    need(re.search(r'Lenses: \d+ .*(front|back) .*zoom', log('LENSES')), 'Copy results did not list the lenses', 'the lenses are listed')
     return 'all 13 parts measured, test recording deleted, normal picture back'
 
 

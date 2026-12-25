@@ -1006,7 +1006,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hdNote() = "Quality ${if (prefs.getBoolean("hd", false)) "1080p" else "720p"}, countdown ${prefs.getInt("wait", 3)} s, blur ${if (stage.hideLost) "on" else "off"}"
-    private fun copy() {
+    private fun copy() { Thread { val l = lenses(applicationContext); android.util.Log.i("LENSES", l); runOnUiThread { if (!isDestroyed) copy(l) } }.start() }
+    private fun copy(lenses: String) {
         val s = stage.stats(); val p = getSystemService(PowerManager::class.java)
         val heat = if (Build.VERSION.SDK_INT >= 29) listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown").getOrElse(p.currentThermalStatus) { "?" } else "unknown"
         val t = listOf("Native app ${packageManager.getPackageInfo(packageName, 0).versionName}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, ${if (camera.front) "front" else "back"} camera ${s.w} × ${s.h}",
@@ -1016,7 +1017,7 @@ class MainActivity : ComponentActivity() {
             "Avatar: ${activeName()}, ${avatars.size} saved. ${hdNote()}",
             "Sliders: " + Settings.groups.flatMap { it.second }.joinToString(", ") { "${it.key} ${Settings[it.key]}".removeSuffix(".0") },
             "Learned: " + (if (!Face.learn) "off" else listOf("jawOpen", "lipGap", "lipCorner", "mouthSmileLeft", "mouthFrownLeft", "mouthPucker", "mouthUpperUpLeft", "browInnerUp", "browDownLeft", "eyeBlinkLeft", "eyeWideLeft").mapNotNull { k -> Face.habits.ranges[k]?.let { "$k ${if (k == "lipCorner") "%.3f".format(Locale.US, it[0]) else "${Math.round(it[0] * 100)}-${Math.round(it[1] * 100)}"} (${Math.round(it[2] * 100)}/${Math.round(it[3] * 100)}%)" } }.joinToString(", ").ifEmpty { "nothing yet" }),
-            "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).plus(listOfNotNull(prefs.getString("heat", null))).joinToString("\n")
+            "Calibrated: " + (Face.most.entries.joinToString(", ") { "${it.key} ${Math.round((Face.calm?.get(it.key) ?: 0f) * 100)}-${Math.round(it.value * 100)}" }.ifEmpty { "no" })).plus(lenses).plus(listOfNotNull(prefs.getString("heat", null))).joinToString("\n")
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("results", t)); say("Copied. Paste it into the chat.", 1500)
     }
 }
