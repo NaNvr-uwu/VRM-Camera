@@ -504,7 +504,7 @@ class Avatar(file: ByteArray) {
         val world = FloatArray(16)
     }
     private class Morph(val at: IntArray, val d: FloatArray)
-    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray) {
+    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "") {
         internal val moved = FloatArray(pos.size)
         /** Position and normal of every point, six numbers each. */
         val out: FloatBuffer = ByteBuffer.allocateDirect(count * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -514,6 +514,8 @@ class Avatar(file: ByteArray) {
 
     val parts = ArrayList<Part>()
     val images = ArrayList<ByteArray>()
+    /** Pieces the file has but the app does not show, because no bone holds them. */
+    val left = ArrayList<String>()
     val shapes: Int
     /** Finds a shape whatever its spelling, such as Angry or angry. */
     fun shapeNamed(name: String) = morphs.flatMap { it.keys }.firstOrNull { it.equals(name, true) }
@@ -562,13 +564,14 @@ class Avatar(file: ByteArray) {
         var most = 0
         for (n in raw) {
             val mesh = meshes.getOrNull((n["mesh"] as? Double)?.toInt() ?: continue)?.obj() ?: continue
-            if (n["skin"] == null) continue
+            val name = (n["name"] ?: mesh["name"] ?: "no name").toString().replace(Regex("\\s+"), " ")
+            if (n["skin"] == null) { left += name; continue }
             for (p0 in mesh.list("primitives")) {
                 val p = p0.obj(); val at = p["attributes"].obj(); val pos = numbers(at.int("POSITION")); val c = pos.size / 3
                 val mat = (p["material"] as? Double)?.let { mats[it.toInt()].obj() }; val pbr = mat?.get("pbrMetallicRoughness")?.obj()
                 val image = pbr?.get("baseColorTexture")?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
                 parts += Part(mat?.get("doubleSided") == true, c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
-                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")))
+                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "))
                 val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
                 val shapes = HashMap<String, Morph>()
                 p.list("targets").forEachIndexed { i, t ->
@@ -586,6 +589,25 @@ class Avatar(file: ByteArray) {
         for (i in 0..2) eye[i] = if (l != null && r != null) (l.world[12 + i] + r.world[12 + i]) / 2 else floatArrayOf(0f, .128f, -.02f)[i]
         for (n in nodes) { val s = n.name.replace(".", ""); if (Regex("^(ear1|earA1|hairroot00[123]|hair0)", RegexOption.IGNORE_CASE).containsMatchIn(s)) springs += Spring(n, if (s.startsWith("ear", true)) 1f else .6f) }
         move(emptyMap())
+    }
+
+    /** What the file is made of, as text: pieces with their size, then shapes with how far they move something and in which pieces. */
+    fun contents(picture: (ByteArray) -> String): String {
+        fun cm(x: Float) = String.format(java.util.Locale.US, "%.1f", x * 100)
+        val sizes = images.map(picture)
+        val pieces = parts.mapIndexed { i, p ->
+            fun wide(k: Int): String { var lo = Float.MAX_VALUE; var hi = -Float.MAX_VALUE; for (o in k until p.pos.size step 3) { lo = min(lo, p.pos[o]); hi = max(hi, p.pos[o]) }; return if (hi < lo) "0" else cm(hi - lo) }
+            "${i + 1} ${p.name} [${p.material}], ${p.tri.size / 3} triangles, ${wide(0)} × ${wide(1)} × ${wide(2)} cm, ${morphs[i].size} shapes, " + (sizes.getOrNull(p.image)?.let { "picture ${p.image + 1}: $it" } ?: "no picture")
+        }
+        val far = java.util.TreeMap<String, Float>(); val where = HashMap<String, ArrayList<Int>>()
+        morphs.forEachIndexed { i, m -> for ((name, s) in m) {
+            var most = 0f; for (o in s.at.indices) most = max(most, sqrt(s.d[o * 3] * s.d[o * 3] + s.d[o * 3 + 1] * s.d[o * 3 + 1] + s.d[o * 3 + 2] * s.d[o * 3 + 2]))
+            far[name] = max(far[name] ?: 0f, most); if (s.at.isNotEmpty()) where.getOrPut(name) { ArrayList() } += i + 1
+        } }
+        val (move, still) = far.entries.partition { it.key in where }
+        return listOfNotNull("Pieces: ${parts.size}", *pieces.toTypedArray(), left.joinToString(", ").ifEmpty { null }?.let { "Not shown, no bones: $it" },
+            "Shapes, cm (pieces): " + move.joinToString(", ") { "${it.key} ${cm(it.value)} (${where.getValue(it.key).joinToString("+")})" },
+            still.joinToString(", ") { it.key }.ifEmpty { null }?.let { "Shapes that move nothing: $it" }).joinToString("\n")
     }
 
     private fun Any?.obj(): Map<String, Any?> { @Suppress("UNCHECKED_CAST") return this as Map<String, Any?> }
