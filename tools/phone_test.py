@@ -981,7 +981,10 @@ def test18():
         d = (box[2] - box[0]) / 304
         return round(box[0] + 34 * d + (box[2] - box[0] - 68 * d) * (mark - 1) / 3), round(box[1] + 22 * d)
     start(demo=True, wait=0)
-    ready()
+    home = ready()
+    tap('Video', home)
+    tap('Avatar: *', home)  # the test head always stays the same size, so it would only be in the way
+    tap('None', wait_for('None', 'Close')); tap('Close', wait_for('Close')); time.sleep(2)
     before = picture('18a-1x')
     need(zoom() == (1, 1), f'the camera does not start at 1x: {zoom()}', 'the camera starts at 1x')
     doing('pulling the slider from 1x nearly to 2x')
@@ -991,12 +994,14 @@ def test18():
     need(abs(zoom()[0] - 2) < .02, f'the camera did not follow: {zoom()}', 'the camera follows')
     time.sleep(7); after = picture('18c-2x')
     whole = small(before, (0, 160, 1080, 1500), 1 / 20)
-    match = {k: round(alike(whole, small(after, (0, 300, 1080, 1100), 1 / 20 / k)), 2) for k in (1.25, 1.5, 2, 2.5, 3)}
+    match = {k: round(alike(whole, small(after, (0, 420, 1080, 1220), 1 / 20 / k)), 2) for k in (1.25, 1.5, 2, 2.5, 3)}
     say(f'Likeness to the picture before, if it were closer by this factor: {match}')
+    need(max(match, key=match.get) == 2, f'the picture is not twice as close: {match}', 'the live picture is twice as close')
     doing('going back to 1x with the sign')
     tap('Zoom 2x, tap for 1x', wait_for('Zoom 2x, tap for 1x')); time.sleep(2)
     need(zoom() == (1, 1), f'the sign did not bring back 1x: {zoom()}', 'the sign brings back 1x')
     doing('recording while the slider moves')
+    tap('Avatar: *', wait_for('Avatar: *')); tap('Avatar 1', wait_for('Avatar 1', 'Close')); tap('Close', wait_for('Close')); time.sleep(2)
     old = videos(); box = bar(); (x, y), (x3, _) = spot(box, 1), spot(box, 3)
     tap('Record', wait_for('Record')); time.sleep(4)
     shell(f'input tap 400 700; input swipe {x} {y} {(x + x3) // 2 + 30} {y} 2500'); time.sleep(1); picture('18d-recording')
