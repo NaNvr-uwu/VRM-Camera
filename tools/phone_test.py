@@ -831,6 +831,9 @@ def test15():
     tap('Copy results', wait_for('Copy results'), pause=4)
     say('  ' + log('LENSES'))
     need(re.search(r'Lenses: \d+ .*(front|back) .*zoom', log('LENSES')), 'Copy results did not list the lenses', 'the lenses are listed')
+    pieces = '\n'.join(adb('logcat', '-d', '-s', 'PIECES').splitlines())
+    say(pieces)
+    need('Pieces: 1' in pieces and re.search(r'1 ball .*1536 triangles', pieces) and '64 × 64' in pieces and 'jawOpen 5.0 (1)' in pieces, 'Copy results did not list the pieces and shapes of the avatar', 'pieces and shapes are listed')
     return 'all 13 parts measured, test recording deleted, normal picture back'
 
 
