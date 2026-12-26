@@ -32,6 +32,7 @@ NAMES = {
     19: 'Pause a recording, change things and go on in the same video',
     20: 'Style: take glasses off, add a skin, save a look',
     21: "Shape: move the avatar's own shapes and keep them in a look",
+    22: 'Add an avatar from an FBX and a VRM file',
 }
 say = functools.partial(print, flush=True)
 
@@ -227,8 +228,10 @@ def test1():
     doing('installing the app and starting it for the first time')
     adb('install', '-g', '/tmp/apps/emulator.apk')
     start()
-    wait_for('Add avatar', seconds=60)
+    nodes = wait_for('Add avatar', seconds=60)
     picture('1a-first-start')
+    tap('Add avatar', nodes); nodes = wait_for('Add an avatar', 'Choose file'); picture('1a-add'); tap('Close', nodes)
+    say('  ✓ the first avatar starts with what kind of file is needed')
     doing('loading the test avatar')
     adb('push', '/tmp/head.glb', f'{FILES}/head.glb')
     start(demo=True, ear=True)
@@ -1135,7 +1138,7 @@ def test20():
     say('  ✓ the list of pieces decides what is offered, and Back leaves it')
     doing('adding a skin')
     start(demo=True, skin=True)
-    nodes = wait_for('What is this picture for?', seconds=60); picture('20e-what-for')
+    nodes = wait_for('What is this texture for?', seconds=60); picture('20e-what-for')
     need((n := look('ball (Body)', nodes)) and n['checked'] == 'true' and look('Glasses (Frame)', nodes), 'the app does not suggest the head for this picture', 'the app suggests the right piece')
     tap('Use' if look('Use', nodes) else 'USE', nodes, pause=4)
     home = ready(); check(picture('20f-skin'), 'blue', False)
@@ -1223,6 +1226,49 @@ def test21():
     return f'head reaches {low:.0f} % up, {high:.0f} % with the shape; kept in a look, and changed for one photo only'
 
 
+def test22():
+    """Opens the panel for adding an avatar. Then lets the app make heads of whole made-up avatars: an FBX with its textures beside it, one without face tracking, which has to be refused, and a VRM. Looks whether only the head is left and whether it has its textures."""
+    import numpy as np
+    def bring(file):
+        """Starts the app, which then takes this file as if the user had chosen it."""
+        shell(f'rm -f {FILES}/Test_avatar.fbx {FILES}/Test_avatar.vrm'); adb('push', f'/tmp/avatars/{file}', f'{FILES}/Test_avatar{os.path.splitext(file)[1]}')
+        start(**{'demo': True, 'wait': 0, 'import': True})
+    def check(p):
+        """The head is orange and cream, and the glasses are pink."""
+        a = np.asarray(p.convert('RGB')).astype(int); r, g, b = np.moveaxis(a[len(a) // 5:int(len(a) * .62)], 2, 0)
+        o, k = (float(m.mean() * 100) for m in ((r > 170) & (r - g > 60) & (r - b > 90), (r > 130) & (b > 110) & (r - g > 90) & (b - g > 80)))
+        say(f'Orange {o:.1f} %, pink {k:.1f} %')
+        need(o > 2, 'the head does not have its texture', 'the head has its texture'); need(k > .3, 'the glasses are missing or without their texture', 'the glasses have their texture')
+    def no_body(p):
+        """The body would be a wide piece below the head. Only looks at the plain page with the textures, because the room of the emulated camera is full of colours."""
+        a = np.asarray(p.convert('RGB')).astype(int); h, w = a.shape[:2]; a = a[int(h * .11):int(h * .335)]; there = np.abs(a - a[2, 2]).max(2) > 40; rows = np.flatnonzero(there.any(1))
+        need(len(rows) > h * .1, 'the page shows no preview'); wide = lambda y: int(there[y].sum()); low, middle = wide(rows[-1] - 3), max(map(wide, rows))
+        say(f'The preview is {middle / w * 100:.0f} % of the screen wide, and {low / w * 100:.0f} % at its lower end'); need(low < middle * .7, 'the body is still there', 'the head ends in a round chin, without a body')
+    def avatars(home):
+        tap('Avatar: *', home); nodes = wait_for('Avatars', 'Add', 'Close'); return nodes, len([n for n in nodes if n['content-desc'].startswith('Test avatar')])
+    for name in ('Test_Head.png', 'Test_Suit.png', 'Test_Frame.png'):
+        adb('push', f'/tmp/avatars/{name}', f'{FILES}/{name}')
+    doing('opening the panel for adding an avatar')
+    start(demo=True, wait=0); nodes, _ = avatars(ready())
+    tap('Add', nodes); nodes = wait_for('Add an avatar', 'Choose file', 'It needs face tracking blendshapes, otherwise its face cannot move.'); picture('22a-add')
+    tap('Back to avatars', nodes); wait_for('Avatars', 'Add')
+    doing('adding an FBX file')
+    bring('avatar.fbx'); nodes = wait_for('Textures for Test avatar', 'Head Mat, no texture yet', 'Frame, no texture yet', 'Choose all textures at once', 'Add without textures', seconds=90); time.sleep(4); picture('22b-textures')
+    need(not look('Suit*', nodes), 'the suit is offered although it is not part of the head', 'only what belongs to the head is asked about')
+    tap('Choose all textures at once', nodes, pause=4); nodes = wait_for('Head Mat, Test_Head.png', 'Frame, Test_Frame.png', 'Add avatar'); time.sleep(3); no_body(picture('22c-textures-found')); say('  ✓ the textures found their parts by their names')
+    tap('Add avatar', nodes, pause=4); nodes = wait_for('Test avatar was added', 'OK', seconds=60); picture('22d-added')
+    need(look('Some face tracking blendshapes are missing. These will not move: *', nodes), 'the app does not say what will not move', 'the app says what will not move')
+    tap('OK', nodes, pause=3); nodes = wait_for('Size, exact number', 'Close'); need(True, '', 'Fit is open for setting the size'); tap('Close', nodes); time.sleep(3); check(picture('22e-from-fbx'))
+    doing('refusing an avatar without face tracking')
+    bring('none.fbx'); nodes = wait_for("This avatar can't be used", 'It has no face tracking blendshapes, so its face cannot move. Nothing was added.', 'Other file', seconds=90); picture('22f-refused')
+    tap('Close', nodes, pause=2); nodes, many = avatars(ready()); need(many == 1, f'there are {many} avatars called Test avatar instead of 1', 'nothing was added'); tap('Close', nodes)
+    doing('adding a VRM file, which holds its textures')
+    bring('avatar.vrm'); nodes = wait_for('Test avatar was added', 'OK', seconds=90); tap('OK', nodes, pause=3); nodes = wait_for('Size, exact number', 'Close'); tap('Close', nodes); time.sleep(3); check(picture('22g-from-vrm'))
+    nodes, many = avatars(ready()); time.sleep(3); picture('22h-avatars'); need(many == 2, f'there are {many} avatars called Test avatar instead of 2', 'both avatars are in the list')
+    shell(f'rm -f {FILES}/Test_*')
+    return 'heads made from an FBX and a VRM, and an avatar without face tracking refused'
+
+
 # ---------- running and reporting ----------
 def crashes():
     """Crash reports of the app since this test began."""
@@ -1231,6 +1277,9 @@ def crashes():
 
 
 def run(n):
+    if (only := os.environ.get('ONLY', '').split()) and str(n) not in only:
+        say(f'Left out: this trial run only makes the tests {", ".join(only)}')
+        return 0
     os.makedirs(RESULTS, exist_ok=True)
     note = lambda result, text: json.dump({'result': result, 'text': text, 'seconds': round(time.time() - began)}, open(f'{RESULTS}/{n}.json', 'w'))
     began = time.time()

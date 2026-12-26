@@ -13,7 +13,7 @@ android {
     defaultConfig {
         applicationId = "app.yipsnap"
         minSdk = 29; targetSdk = 36
-        versionCode = 31; versionName = "0.31"
+        versionCode = 32; versionName = "0.32"
         ndk { abiFilters += (findProperty("abi") as String? ?: "arm64-v8a") }
     }
     // The build on GitHub hands over the key. Without it the app stays unsigned and cannot be installed.

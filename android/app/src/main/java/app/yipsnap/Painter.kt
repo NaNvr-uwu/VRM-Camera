@@ -103,7 +103,7 @@ class Painter {
                 if (m.part.both) G.glDisable(G.GL_CULL_FACE) else G.glEnable(G.GL_CULL_FACE)
                 G.glBindVertexArray(m.vao); G.glBindBuffer(G.GL_ARRAY_BUFFER, m.points)
                 G.glBufferData(G.GL_ARRAY_BUFFER, m.part.count * 24, m.part.out, G.GL_STREAM_DRAW)
-                G.glBindTexture(G.GL_TEXTURE_2D, m.texture); G.glUniform4fv(G.glGetUniformLocation(headP, "base"), 1, m.part.colour, 0)
+                G.glBindTexture(G.GL_TEXTURE_2D, m.texture); G.glUniform4fv(G.glGetUniformLocation(headP, "base"), 1, m.part.colour, 0); G.glUniform1f(G.glGetUniformLocation(headP, "uHoles"), if (m.part.holes) .4f else 0f)
                 G.glDrawElements(G.GL_TRIANGLES, m.count, G.GL_UNSIGNED_INT, 0)
             }
             G.glBindVertexArray(0)

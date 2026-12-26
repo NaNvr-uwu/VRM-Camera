@@ -497,6 +497,31 @@ class Look {
     }
 }
 
+internal fun Any?.obj(): Map<String, Any?> { @Suppress("UNCHECKED_CAST") return this as Map<String, Any?> }
+internal fun Map<String, Any?>.list(k: String) = (this[k] as? List<*>) ?: emptyList<Any?>()
+internal fun Map<String, Any?>.int(k: String) = (this[k] as? Double)?.toInt() ?: 0
+
+/** A list of numbers from a GLB file. It can be written out in full, or name only the places that are not zero, or both. */
+internal fun gltfNumbers(b: ByteBuffer, bin: Int, views: List<Any?>, accessor: Any?): FloatArray {
+    val a = accessor.obj(); val n = mapOf("SCALAR" to 1, "VEC2" to 2, "VEC3" to 3, "VEC4" to 4, "MAT4" to 16).getValue(a["type"] as String)
+    val c = a.int("count"); val r = FloatArray(c * n); val norm = a["normalized"] == true
+    fun number(o: Int, ct: Int) = when (ct) { 5126 -> b.getFloat(o); 5125 -> b.getInt(o).toFloat(); 5123 -> (b.getShort(o).toInt() and 0xffff).toFloat().let { if (norm) it / 65535 else it }
+        5121 -> (b.get(o).toInt() and 0xff).toFloat().let { if (norm) it / 255 else it }; 5122 -> b.getShort(o).toFloat().let { if (norm) max(it / 32767, -1f) else it }; else -> b.get(o).toFloat().let { if (norm) max(it / 127, -1f) else it } }
+    fun wide(ct: Int) = when (ct) { 5120, 5121 -> 1; 5122, 5123 -> 2; else -> 4 }
+    val ct = a.int("componentType"); val size = wide(ct)
+    a["bufferView"]?.let { views[(it as Double).toInt()].obj() }?.let { v ->
+        val start = bin + v.int("byteOffset") + a.int("byteOffset"); val stride = v.int("byteStride").let { if (it == 0) n * size else it }
+        for (p in 0 until c) for (k in 0 until n) r[p * n + k] = number(start + p * stride + k * size, ct)
+    }
+    a["sparse"]?.obj()?.let { s ->
+        val at = s["indices"].obj(); val to = s["values"].obj(); val it0 = at.int("componentType")
+        val i0 = bin + views[at.int("bufferView")].obj().int("byteOffset") + at.int("byteOffset"); val v0 = bin + views[to.int("bufferView")].obj().int("byteOffset") + to.int("byteOffset")
+        for (j in 0 until s.int("count")) { val o = i0 + j * wide(it0); val p = when (it0) { 5121 -> b.get(o).toInt() and 0xff; 5123 -> b.getShort(o).toInt() and 0xffff; else -> b.getInt(o) }
+            for (k in 0 until n) r[p * n + k] = number(v0 + (j * n + k) * size, ct) }
+    }
+    return r
+}
+
 /** What an avatar has on, ready to draw: the pieces left out, by name, for a material the picture file that takes the place of its own, and how far its own shapes are moved, from 0 to 1. */
 class Wear(val off: Set<String> = emptySet(), val pictures: Map<String, String> = emptyMap(), val shapes: Map<String, Float> = emptyMap())
 
@@ -507,7 +532,7 @@ class Avatar(file: ByteArray) {
         val world = FloatArray(16)
     }
     private class Morph(val at: IntArray, val d: FloatArray)
-    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "") {
+    class Part(val both: Boolean, val count: Int, val uv: FloatArray, val tri: IntArray, val image: Int, val colour: FloatArray, internal val pos: FloatArray, internal val nor: FloatArray, internal val joint: IntArray, internal val weight: FloatArray, val name: String = "", val material: String = "", val holes: Boolean = false) {
         internal val moved = FloatArray(pos.size)
         /** Position and normal of every point, six numbers each. */
         val out: FloatBuffer = ByteBuffer.allocateDirect(count * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -562,20 +587,7 @@ class Avatar(file: ByteArray) {
         val g = Json(String(file, 20, jl, Charsets.UTF_8)).read().obj()
         val bin = 20 + jl + 8
         val views = g.list("bufferViews"); val accs = g.list("accessors")
-        fun numbers(i: Int): FloatArray {
-            val a = accs[i].obj(); val n = mapOf("SCALAR" to 1, "VEC2" to 2, "VEC3" to 3, "VEC4" to 4, "MAT4" to 16).getValue(a["type"] as String)
-            val c = a.int("count"); val r = FloatArray(c * n)
-            val v = a["bufferView"]?.let { views[(it as Double).toInt()].obj() } ?: return r
-            val ct = a.int("componentType"); val size = when (ct) { 5120, 5121 -> 1; 5122, 5123 -> 2; else -> 4 }
-            val start = bin + v.int("byteOffset") + a.int("byteOffset"); val stride = v.int("byteStride").let { if (it == 0) n * size else it }
-            val norm = a["normalized"] == true
-            for (p in 0 until c) for (k in 0 until n) {
-                val o = start + p * stride + k * size
-                r[p * n + k] = when (ct) { 5126 -> b.getFloat(o); 5125 -> b.getInt(o).toFloat(); 5123 -> (b.getShort(o).toInt() and 0xffff).toFloat().let { if (norm) it / 65535 else it }
-                    5121 -> (b.get(o).toInt() and 0xff).toFloat().let { if (norm) it / 255 else it }; 5122 -> b.getShort(o).toFloat().let { if (norm) max(it / 32767, -1f) else it }; else -> b.get(o).toFloat().let { if (norm) max(it / 127, -1f) else it } }
-            }
-            return r
-        }
+        fun numbers(i: Int) = gltfNumbers(b, bin, views, accs[i])
         fun Any?.floats() = (this as? List<*>)?.map { (it as Double).toFloat() }?.toFloatArray()
         val raw = g.list("nodes").map { it.obj() }
         nodes = raw.map { Node(it["name"] as? String ?: "", it["translation"].floats() ?: FloatArray(3), it["rotation"].floats(), it["scale"].floats()) }
@@ -597,7 +609,7 @@ class Avatar(file: ByteArray) {
                 val mat = (p["material"] as? Double)?.let { mats[it.toInt()].obj() }; val pbr = mat?.get("pbrMetallicRoughness")?.obj()
                 val image = pbr?.get("baseColorTexture")?.obj()?.let { texs[it.int("index")].obj().int("source") } ?: -1
                 parts += Part(mat?.get("doubleSided") == true, c, at["TEXCOORD_0"]?.let { numbers((it as Double).toInt()) } ?: FloatArray(c * 2), p["indices"]?.let { q -> numbers((q as Double).toInt()).let { f -> IntArray(f.size) { f[it].toInt() } } } ?: IntArray(c) { it },
-                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "))
+                    image, pbr?.get("baseColorFactor").floats() ?: floatArrayOf(1f, 1f, 1f, 1f), pos, numbers(at.int("NORMAL")), numbers(at.int("JOINTS_0")).let { f -> IntArray(f.size) { f[it].toInt() } }, numbers(at.int("WEIGHTS_0")), name, (mat?.get("name") ?: "no name").toString().replace(Regex("\\s+"), " "), mat?.get("alphaMode") == "MASK")
                 val names = (mesh["extras"] as? Map<*, *>)?.get("targetNames") as? List<*> ?: emptyList<Any>()
                 val shapes = LinkedHashMap<String, Morph>()
                 p.list("targets").forEachIndexed { i, t ->
@@ -635,10 +647,6 @@ class Avatar(file: ByteArray) {
             "Shapes, cm (pieces): " + move.joinToString(", ") { "${it.key} ${cm(it.value)} (${where.getValue(it.key).joinToString("+")})" },
             still.joinToString(", ") { it.key }.ifEmpty { null }?.let { "Shapes that move nothing: $it" }).joinToString("\n")
     }
-
-    private fun Any?.obj(): Map<String, Any?> { @Suppress("UNCHECKED_CAST") return this as Map<String, Any?> }
-    private fun Map<String, Any?>.list(k: String) = (this[k] as? List<*>) ?: emptyList<Any?>()
-    private fun Map<String, Any?>.int(k: String) = (this[k] as? Double)?.toInt() ?: 0
 
     private fun pose() {
         for (i in order) {
@@ -831,9 +839,10 @@ void main(){ vN = mat3(model) * n; vT = t; gl_Position = view * model * vec4(p, 
     const val HEAD_F = """#version 300 es
 precision highp float;
 in vec3 vN; in vec2 vT; out vec4 o;
-uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uColour, uShade, uDynamic; uniform vec3 uShine[4], uGlow[3];
+uniform sampler2D map; uniform vec4 base; uniform vec3 uTint, uSun; uniform float uHoles, uColour, uShade, uDynamic; uniform vec3 uShine[4], uGlow[3];
 void main(){
-  vec3 c = texture(map, vT).rgb * base.rgb, n = normalize(vN);
+  vec4 t = texture(map, vT); if (t.a < uHoles) discard; // around lashes, for example
+  vec3 c = t.rgb * base.rgb, n = normalize(vN);
   if (!gl_FrontFacing) n = -n;
   if (uDynamic > 0.) { // the light read from the real face, and a faint edge in the colour of what is behind
     c *= mix(1., mix(.42, 1.06, smoothstep(.12, .88, dot(n, uSun) * .5 + .5)), uShade * (1. - uDynamic)); // the weaker it is, the more of the plain shading stays

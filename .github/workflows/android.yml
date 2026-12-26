@@ -12,6 +12,10 @@ on:
         description: 'Feature and version, for example: File mode 0.20'
         required: true
         type: string
+      only:
+        description: 'Trial runs: only these tests, for example: 1 22 (empty for all)'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -68,6 +72,7 @@ jobs:
     # Starts together with stage 1, so the phone is already running when the app is ready.
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env: { ONLY: "${{ github.ref != 'refs/heads/main' && inputs.only || '' }}" } # never on main: a release needs every test
     permissions:
       contents: read
       actions: read
@@ -78,6 +83,14 @@ jobs:
         run: |
           pip install -q pillow av numpy scikit-image imageio-ffmpeg
           python3 tools/make_test_head.py /tmp/head.glb
+      # Blender writes the made-up avatars for the import test, so that no avatar file has to lie in the repository.
+      - name: Make the test avatars
+        run: |
+          mkdir -p /tmp/avatars # Ubuntu 24.04 brings Blender 4.0; newer ones write FBX files with other options
+          docker run --rm -v "$PWD/tools:/tools:ro" -v /tmp/avatars:/avatars ubuntu:24.04 bash -c '
+            export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends blender python3-numpy > /dev/null 2>&1 &&
+            blender -b --python-exit-code 1 -P /tools/make_test_avatar.py -- /avatars' > /tmp/blender.log 2>&1 || { tail -30 /tmp/blender.log; exit 1; }
+          ls -l /tmp/avatars
       - name: Download the emulated phone
         run: |
           # Lets the emulator use the processor directly; without this it is far too slow.
@@ -123,90 +136,94 @@ jobs:
         uses: actions/download-artifact@v7
         with: { name: apps, path: /tmp/apps }
       # A failed test does not stop the others, so one run shows everything that is wrong.
-      - name: "Test 1 of 21: The app opens and shows the test avatar"
+      - name: "Test 1 of 22: The app opens and shows the test avatar"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 1
-      - name: "Test 2 of 21: Record a video, check picture and sound"
+      - name: "Test 2 of 22: Record a video, check picture and sound"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 2
-      - name: "Test 3 of 21: Put the avatar on an existing video"
+      - name: "Test 3 of 22: Put the avatar on an existing video"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 12
         run: python3 tools/phone_test.py 3
-      - name: "Test 4 of 21: Open every panel and play a video"
+      - name: "Test 4 of 22: Open every panel and play a video"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 4
-      - name: "Test 5 of 21: Every saved video is in the app's list"
+      - name: "Test 5 of 22: Every saved video is in the app's list"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 5
-      - name: "Test 6 of 21: Drag a slider, type a number, close the panel"
+      - name: "Test 6 of 22: Drag a slider, type a number, close the panel"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 6
-      - name: "Test 7 of 21: Each avatar keeps its own sliders, and copying works"
+      - name: "Test 7 of 22: Each avatar keeps its own sliders, and copying works"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 7
-      - name: "Test 8 of 21: Replacing an avatar file keeps its sliders"
+      - name: "Test 8 of 22: Replacing an avatar file keeps its sliders"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 8
-      - name: "Test 9 of 21: Name, icon and version are right"
+      - name: "Test 9 of 22: Name, icon and version are right"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 9
-      - name: "Test 10 of 21: Take a picture and find it in the gallery"
+      - name: "Test 10 of 22: Take a picture and find it in the gallery"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 10
-      - name: "Test 11 of 21: Put the avatar on a photo from the phone"
+      - name: "Test 11 of 22: Put the avatar on a photo from the phone"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 11
-      - name: "Test 12 of 21: Select several items in the gallery, share and delete them"
+      - name: "Test 12 of 22: Select several items in the gallery, share and delete them"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 12
-      - name: "Test 13 of 21: Focus, exposure and colours of the camera"
+      - name: "Test 13 of 22: Focus, exposure and colours of the camera"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 6
         run: python3 tools/phone_test.py 13
-      - name: "Test 14 of 21: Room light: Off, Simple and Dynamic change the avatar as they should"
+      - name: "Test 14 of 22: Room light: Off, Simple and Dynamic change the avatar as they should"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 10
         run: python3 tools/phone_test.py 14
-      - name: "Test 15 of 21: The heat test runs through and puts everything back"
+      - name: "Test 15 of 22: The heat test runs through and puts everything back"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 10
         run: python3 tools/phone_test.py 15
-      - name: "Test 16 of 21: Change the avatar of an open file and choose whether adjustments stay"
+      - name: "Test 16 of 22: Change the avatar of an open file and choose whether adjustments stay"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 10
         run: python3 tools/phone_test.py 16
-      - name: "Test 17 of 21: Every panel has the same size, and its list scrolls without moving a slider"
+      - name: "Test 17 of 22: Every panel has the same size, and its list scrolls without moving a slider"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 17
-      - name: "Test 18 of 21: Zoom with the slider, also while recording"
+      - name: "Test 18 of 22: Zoom with the slider, also while recording"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 18
-      - name: "Test 19 of 21: Pause a recording, change things and go on in the same video"
+      - name: "Test 19 of 22: Pause a recording, change things and go on in the same video"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 8
         run: python3 tools/phone_test.py 19
-      - name: "Test 20 of 21: Style: take glasses off, add a skin, save a look"
+      - name: "Test 20 of 22: Style: take glasses off, add a skin, save a look"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 14
         run: python3 tools/phone_test.py 20
-      - name: "Test 21 of 21: Shape: move the avatar's own shapes and keep them in a look"
+      - name: "Test 21 of 22: Shape: move the avatar's own shapes and keep them in a look"
         if: ${{ !cancelled() && steps.app.outcome == 'success' }}
         timeout-minutes: 14
         run: python3 tools/phone_test.py 21
+      - name: "Test 22 of 22: Add an avatar from an FBX and a VRM file"
+        if: ${{ !cancelled() && steps.app.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python3 tools/phone_test.py 22
       - name: Write the table of results
         if: ${{ !cancelled() }}
         run: python3 tools/phone_test.py results

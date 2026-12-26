@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
     // Which avatar gets the new file is remembered on disk, because Android may close the app while files are being browsed.
     private val pickNew = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val id = prefs.getString("swap", null); prefs.edit().remove("swap").apply(); if (uri != null && id != null) replace(id, uri) }
 
+    private val pickTextures = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { l -> if (l.isNotEmpty()) takeTextures(l, null) }
+    private val pickTexture = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = wanted; wanted = null; if (uri != null && to != null) takeTextures(listOf(uri), to) }
     private val pickSkin = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> val to = prefs.getString("skinfor", null)?.split("\t"); prefs.edit().remove("skinfor").apply(); if (uri != null && to != null && to.size == 2) loadSkin(to[0], to[1], uri) }
 
     override fun onCreate(state: Bundle?) {
@@ -102,6 +104,8 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("twin", false)) main.postDelayed({ files.execute { // for the automatic test
             add(File(getExternalFilesDir(null), "head.glb").readBytes(), "Second"); runOnUiThread { Settings["size"] = 140f; prefs.edit().putFloat("s-$active-size", 140f).apply(); readSliders() } } }, 5000)
         if (intent.getBooleanExtra("swap", false)) main.postDelayed({ files.execute { swapFile(active, File(getExternalFilesDir(null), "head.glb").readBytes()) } }, 6000)
+        testTextures = intent.getBooleanExtra("import", false)
+        if (testTextures) main.postDelayed({ bring(Uri.fromFile(File(getExternalFilesDir(null), "Test_avatar." + (if (File(getExternalFilesDir(null), "Test_avatar.vrm").exists()) "vrm" else "fbx"))), null) }, 6000)
         if (intent.getBooleanExtra("skin", false)) main.postDelayed({ val id = active; files.execute { newSkin(id, "", File(getExternalFilesDir(null), "skin.png").readBytes(), "Sky body") } }, 6000)
         if (intent.getBooleanExtra("clip", false)) main.postDelayed({ openClip(Uri.fromFile(File(getExternalFilesDir(null), "clip.mp4"))) }, 5000)
         if (intent.getBooleanExtra("photo", false)) main.postDelayed({ openPhoto(Uri.fromFile(File(getExternalFilesDir(null), "photo.jpg"))) }, 5000)
@@ -196,7 +200,7 @@ class MainActivity : ComponentActivity() {
         recordButton = RecordButton(this).apply { setOnClickListener { if (count > 0) stopCount() else if (!starting && stage.recorder == null && !snapping && current == null) when (mode) { 0 -> wantRecording(); 1 -> wantPicture(); else -> wantFile() } } }
         pauseButtons = PauseButtons(this, Style.letters(this, 600), { if (paused) wantMore() else pause() }) { stop() }
         galleryButton = VideosButton(this).apply { contentDescription = "Your gallery"; setOnClickListener { galleryPage(); refreshPage() } }
-        fun chooser() = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { if (avatars.isEmpty()) browse { pick.launch(arrayOf("*/*")) } else open(if (opened == "av") "" else "av") } }
+        fun chooser() = AvatarButton(this, true).apply { icon = Icon(Icon.PLUS, 0); setOnClickListener { val to = if (avatars.isEmpty()) "add" else "av"; open(if (opened == to) "" else to) } }
         fun nameBelow() = label("", 13f).shadowed().apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
         avatarButton = chooser(); avatarName = nameBelow(); fileAvatar = chooser(); fileAvatarName = nameBelow()
         flip = iconButton(Icon.FLIP, "Switch camera") { val f = !camera.front; prefs.edit().putBoolean("front", f).apply(); problem = ""; stage.forgetFrames(); startCamera() }.apply { background = Style.box(Style.firm, dp(22).toFloat()) }
@@ -231,7 +235,7 @@ class MainActivity : ComponentActivity() {
         sheet = Sheet(this, { minOf(dp(250), maxOf(stage.height / 2, dp(200))) }) { open("") }.apply { visibility = View.GONE; setPadding(dp(12), dp(14), dp(6), dp(8)) }
         sheet.addOnLayoutChangeListener { _, _, t, _, _, _, _, _, _ -> stage.cover = if (opened.isEmpty()) 0 else t }
         // the wait while a file is opened or saved
-        cancel = pill("Cancel") { if (editing && working) clipButton() }
+        cancel = pill("Cancel") { if (bringing != null) stopBringing() else if (editing && working) clipButton() }
         circle = ProgressRing(this); percent = label("", 44f, 700); doing = label("", 21f, 600); rest = label("", 16f, 400).apply { alpha = .8f }
         dashes = LinearLayout(this).apply { gravity = Gravity.CENTER; for (i in 0..1) addView(View(context), LinearLayout.LayoutParams(dp(34), dp(5)).apply { marginStart = dp(4); marginEnd = dp(4) }) }
         waiting = FrameLayout(this).apply { setBackgroundColor(Style.page); visibility = View.GONE; isClickable = true
@@ -349,7 +353,7 @@ class MainActivity : ComponentActivity() {
     }
     /** One step back; false when there is nothing left to close. */
     private fun back(): Boolean {
-        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); choosing -> { choosing = false; fill() }; opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); working -> clipButton(); editing -> leaveClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
+        when { page.visibility == View.VISIBLE -> if (viewing) galleryPage() else if (picked != null) endMulti() else closePage(); choosing -> { choosing = false; fill() }; opened.isNotEmpty() -> open(""); heat != null -> heat?.finish("stopped by hand"); bringing != null -> stopBringing(); working -> clipButton(); editing -> leaveClip(); count > 0 -> stopCount(); stage.recorder != null -> stop(); else -> return false }
         return true
     }
 
@@ -367,6 +371,10 @@ class MainActivity : ComponentActivity() {
         var foot = "" // stays below the list, however far it is scrolled
         fun close() = head.addView(iconButton(Icon.CLOSE, "Close") { open("") }, dp(40), dp(44))
         if (opened == "av") { head.addView(label("Avatars", 18f, 600).shadowed(), LinearLayout.LayoutParams(0, -2, 1f)); close(); avatarGrid(body); foot = "Hold an avatar to replace, copy, rename or remove" }
+        else if (opened == "add") { if (avatars.isNotEmpty()) head.addView(iconButton(Icon.BACK, "Back to avatars") { open("av") }, dp(40), dp(44)); head.addView(label("Add an avatar", 18f, 600).shadowed().apply { setPadding(dp(6), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)); close()
+            fun line(vararg t: String) = body.addView(label("", 15f).shadowed().apply { setPadding(dp(6), dp(2), dp(6), dp(8)); text = android.text.SpannableStringBuilder().also { b -> t.forEachIndexed { i, x -> val from = b.length; b.append(x); if (i % 2 == 1) b.setSpan(android.text.style.ForegroundColorSpan(Color.rgb(255, 182, 141)), from, b.length, 0) } } })
+            line("Choose an ", "FBX", " file (VRChat avatars) or a ", "VRM", " file (VTuber avatars)."); line("It needs ", "face tracking blendshapes", ", otherwise its face cannot move.")
+            body.addView(pill("Choose file", true) { browse { pick.launch(arrayOf("*/*")) } }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(4), dp(2), dp(4), dp(6)) }) }
         else if (choosing) { val shape = tabs["style"] == "Shape"; head.addView(iconButton(Icon.BACK, if (shape) "Back to shape" else "Back to accessories") { choosing = false; fill() }, dp(40), dp(44)); head.addView(label("${if (shape) "Shapes" else "Pieces"} of ${activeName()}", 18f, 600).shadowed().apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(dp(6), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f)); close(); options(if (shape) "Shapes" else "Pieces", body); foot = if (shape) "Face tracking and speech shapes are left out." else "Pieces not chosen stay as they are." }
         else {
             val kinds = panels.getValue(opened); val tab = tabs.getOrPut(opened) { kinds.keys.first() }; val keys = kinds.getValue(tab)
@@ -523,7 +531,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun avatarGrid(body: LinearLayout) {
         grid(body, avatars.map { a -> Item(a.name, shot(a.id, worn(a.id)) ?: faces[a.id], Icon.FACE, stage.avatarOn && a.id == active, { android.app.AlertDialog.Builder(this).setTitle(a.name).setItems(menu(a).map { it.first }.toTypedArray()) { _, i -> menu(a)[i].second() }.show() }) { if (a.id != active) switchTo(a.id) else show(true) } } +
-            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { browse { pick.launch(arrayOf("*/*")) } })
+            (if (editing) emptyList() else listOf(Item("None", null, Icon.CLOSE, !stage.avatarOn, null) { show(false) })) + Item("Add", null, Icon.PLUS, false, null) { open("add") })
         files.execute { avatars.toList().forEach { preview(it.id, null) } }
         for (a in avatars) shoot(a.id, listOf(worn(a.id)))
     }
@@ -565,7 +573,7 @@ class MainActivity : ComponentActivity() {
         runOnUiThread { films = found; galleryButton.show(first, found.firstOrNull()?.length ?: ""); then() } } }
     /** Looks again while the list is open, in case a video came or went without the app noticing. */
     private fun refreshPage() { val old = films; showGallery { if (page.visibility == View.VISIBLE && !viewing && films != old) galleryPage() } }
-    private fun closePage() { viewing = false; only = 0; picked = null; endMulti = {}; shelf = null; spot = 0 to 0; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; startCamera(); listen() }
+    private fun closePage() { dropDraft(); viewing = false; only = 0; picked = null; endMulti = {}; shelf = null; spot = 0 to 0; player?.release(); player = null; page.removeAllViews(); page.visibility = View.GONE; if (!editing) startCamera(); listen() }
     private fun header(title: String, first: View?, extra: View? = null) = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(if (first != null) 4 else 14), dp(8), dp(6), dp(8)); if (first != null) addView(first, dp(48), dp(48))
         addView(label(title, 24f, 700).apply { gravity = Gravity.CENTER_VERTICAL; maxLines = 1; setAutoSizeTextTypeUniformWithConfiguration(14, 24, 1, android.util.TypedValue.COMPLEX_UNIT_SP) }, LinearLayout.LayoutParams(0, dp(48), 1f))
         if (extra != null) addView(extra, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(4) }); addView(iconButton(Icon.CLOSE, "Close") { closePage() }, dp(48), dp(48)) }
@@ -717,7 +725,7 @@ class MainActivity : ComponentActivity() {
         if (!coaching && SystemClock.uptimeMillis() > quietUntil) say(when {
             editing -> ""
             problem.isNotEmpty() -> problem
-            avatars.isEmpty() -> "Tap the round button to add your avatar's head file."
+            avatars.isEmpty() -> "Tap the round button to add your avatar."
             page.visibility == View.VISIBLE -> ""
             stage.recorder != null && !paused && s.shown == 0 -> ""
             s.shown == 0 -> "Starting the camera…"
@@ -981,32 +989,145 @@ class MainActivity : ComponentActivity() {
         }
     }
     /** Runs on the file thread. */
-    private fun add(b: ByteArray, name: String) {
+    private fun add(b: ByteArray, name: String, then: () -> Unit = { say("$name added.", 1500) }) {
         val a = Avatar(b); val id = java.lang.Long.toString(System.currentTimeMillis(), 36)
         headFile(id).writeBytes(b); preview(id, a)
         runOnUiThread {
             // Fit starts fresh, but the light is the same room.
             prefs.edit().apply { for (s in Settings.groups[1].second) { putFloat(key(s, id), if (trial == null) Settings[s.key] else stored(s)); trial?.put(key(s, id), Settings[s.key]) } }.apply()
-            avatars += Saved(id, name); show(true); use(id, a); say("$name added.", 1500)
+            avatars += Saved(id, name); show(true); use(id, a); then()
         }
     }
+    /** What a chosen file is called. */
+    private fun fileName(uri: Uri) = if (uri.scheme == "file") uri.lastPathSegment ?: "" else contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: ""
     /** The bytes and a name for a chosen file. Runs on the file thread. */
-    private fun read(uri: Uri, tip: String = ". Use the small head file, not the full avatar"): Pair<ByteArray, String> {
+    private fun read(uri: Uri, tip: String): Pair<ByteArray, String> {
         val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
         require(size < 60_000_000) { "that file is ${size / 1_000_000} MB$tip" }
-        val shown = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Avatar"
-        val name = shown.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
-        return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to name
+        return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to avatarName(fileName(uri))
     }
-    private fun load(uri: Uri) {
-        say("Loading the avatar…", 60_000); changing = true
-        files.execute { try { val (b, name) = read(uri); add(b, name) } catch (e: Throwable) { runOnUiThread { changing = false; say("Could not load it: ${e.message}", 5000) } } }
-    }
+    private fun avatarName(file: String) = file.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
+
+    // ---------- import: a whole avatar, FBX or VRM, becomes a head ----------
+    private class Bringing { @Volatile var stop = false }
+    private var bringing: Bringing? = null
+    /** An avatar whose textures are still being chosen. `to` is the avatar whose file it replaces, or null for a new one. */
+    private class Draft(val head: Head, val name: String, val to: String?, val plain: Avatar) { val got = java.util.TreeMap<Int, Pair<File, String>>() }
+    private var draft: Draft? = null
+    private var wanted: Int? = null // the part a single texture is being chosen for
+    private var testTextures = false // the automatic test takes them from its own folder
+    private fun workshop() = File(cacheDir, "import").apply { mkdirs() }
+    private fun stopBringing() { bringing?.stop = true; cancel.isEnabled = false; doing.text = "Cancelling…" }
+    private fun load(uri: Uri) = bring(uri, null)
     /** A newer version of the same avatar: only the file and the picture change, name and sliders stay. */
-    private fun replace(id: String, uri: Uri) {
-        say("Loading the new file…", 60_000)
-        files.execute { try { swapFile(id, read(uri).first) } catch (e: Throwable) { runOnUiThread { say("Nothing was changed. The new file could not be read: ${e.message}", 5000) } } }
+    private fun replace(id: String, uri: Uri) = bring(uri, id)
+    private fun bring(uri: Uri, to: String?) {
+        if (bringing != null || working || stage.recorder != null) return
+        val job = Bringing(); bringing = job; if (page.visibility == View.VISIBLE) closePage(); work(true); circle.face = null; step(1, "Reading the file")
+        files.execute {
+            fun over(then: () -> Unit) = runOnUiThread { bringing = null; if (isFinishing || isDestroyed) return@runOnUiThread; work(false); then() }
+            try {
+                val name = avatarName(fileName(uri)); workshop().listFiles()?.forEach { it.delete() }
+                val copy = File(workshop(), "whole.tmp")
+                contentResolver.openInputStream(uri)!!.use { i -> copy.outputStream().use { o -> val b = ByteArray(1 shl 16); var n = 0L
+                    while (true) { val k = i.read(b); if (k < 0) break; if (job.stop) throw Cancelled(); n += k; require(n < 500_000_000) { "it is larger than 500 MB" }; o.write(b, 0, k) } } }
+                val data = java.io.RandomAccessFile(copy, "r").use { it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.length()) }
+                if (!Import.whole(data)) { // only a head already, so it is used as it is
+                    require(copy.length() < 60_000_000) { "it is ${copy.length() / 1_000_000} MB" }
+                    val b = copy.readBytes(); if (to == null) add(b, name) else swapFile(to, b); over {}; return@execute
+                }
+                var told = 0L
+                val head = Import.head(data, File(workshop(), "points.tmp")) { n, f -> if (job.stop) throw Cancelled(); val now = SystemClock.elapsedRealtime()
+                    if (now - told > 80) { told = now; runOnUiThread { if (bringing === job && !job.stop) step(n, if (n == 1) "Reading the file" else "Taking the head", if (n == 1) -1f else f) } } }
+                val bare = File(workshop(), "bare.glb"); head.save(bare); copy.delete()
+                val d = Draft(head, name, to, Avatar(bare.readBytes())); if (job.stop) throw Cancelled()
+                // An FBX names its textures but mostly does not hold them. A part without any texture is meant to be plain.
+                val lacks = head.paints.any { it.own == null && it.file.isNotEmpty() } || head.paints.all { it.own == null }
+                over { draft = d; if (lacks) texturePage() else bringIn() }
+            } catch (e: Throwable) {
+                workshop().listFiles()?.forEach { it.delete() }
+                over { lastNote = "import failed, $e"; when (e) {
+                    is Cancelled -> { if (to == null) open("add"); say("Cancelled.", 1500) }
+                    is NoFaceTracking -> note("This avatar can't be used", "It has no face tracking blendshapes, so its face cannot move. Nothing was " + (if (to == null) "added." else "changed."), if (to == null) "Other file" else null) { browse { pick.launch(arrayOf("*/*")) } }
+                    is OutOfMemoryError -> note("This avatar can't be used", "It is too large for this phone. Nothing was changed.")
+                    is IllegalArgumentException, is java.io.IOException -> note("This file can't be used", "${e.message?.replaceFirstChar { it.uppercase() }}. Nothing was changed.")
+                    else -> note("This file can't be used", "The app could not make sense of it. Nothing was changed. Settings, More, Copy results tells more.") } }
+            }
+        }
     }
+    /** A message in the middle of the screen, with a second button if there is something to do next. */
+    private fun note(title: String, text: String, more: String? = null, act: () -> Unit = {}) {
+        val d = android.app.Dialog(this); d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(22), dp(22), dp(22))
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(61, 44, 52)); cornerRadius = dp(26).toFloat() }
+            addView(label(title, 21f, 700)); addView(label(text, 15f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8); bottomMargin = dp(20) })
+            addView(LinearLayout(context).apply { addView(pill(if (more == null) "OK" else "Close", more == null) { d.dismiss() }, LinearLayout.LayoutParams(0, dp(50), 1f))
+                if (more != null) { addView(View(context), dp(10), 1); addView(pill(more, true) { d.dismiss(); act() }, LinearLayout.LayoutParams(0, dp(50), 1f)) } }) })
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)); d.show()
+        d.window?.setLayout(minOf(dp(340), resources.displayMetrics.widthPixels - dp(48)), -2)
+    }
+    /** Shows the parts of the new head and which texture each one has. */
+    private fun texturePage() {
+        val d = draft ?: return; val paints = d.head.paints; val without = paints.indices.filter { it !in d.got && paints[it].own == null }
+        open(""); viewing = false; page.visibility = View.VISIBLE; if (!editing) { camera.stop(); stage.forgetFrames(); deaf() }; page.removeAllViews()
+        val face = android.widget.ImageView(this).apply { scaleType = android.widget.ImageView.ScaleType.FIT_CENTER; contentDescription = "Preview of ${d.name}" }
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        paints.forEachIndexed { i, p -> val got = d.got[i]?.second ?: if (p.own != null) "In the file" else null
+            rows.addView(LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(62); isFocusable = true; background = Style.box(Color.TRANSPARENT, dp(12).toFloat()); asButton()
+                contentDescription = "${plain(p.name)}, ${got ?: "no texture yet"}"; setOnClickListener { chooseTexture(i) }
+                addView(FrameLayout(context).apply { background = Style.box(Color.argb(34, 255, 255, 255), dp(11).toFloat()); addView(if (got != null) android.widget.ImageView(context).apply { setImageDrawable(Icon(Icon.CHECK, dp(22))); scaleType = android.widget.ImageView.ScaleType.CENTER } else label("?", 15f, 600).apply { gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, -1)) }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+                addView(LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(label(plain(p.name), 15f).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+                    addView(label(got ?: if (p.file.isEmpty()) "No texture yet" else "No texture yet, was ${p.file}", 13f, 400).apply { alpha = .8f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }) }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label(if (got != null) "Change" else "Choose", 15f, 600).apply { setTextColor(Color.rgb(255, 182, 141)); setPadding(dp(8), 0, 0, 0) }) }) }
+        page.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(header("Textures for ${d.name}", null))
+            addView(face, LinearLayout.LayoutParams(-1, minOf(dp(190), resources.displayMetrics.heightPixels / 4)))
+            addView(label(if (without.isEmpty()) "All parts have their texture." else if (d.got.isEmpty() && without.size == paints.size) "This file has no textures inside. Choose them from the folder you got with the avatar." else "Some parts have no texture yet. They keep a plain colour.", 15f), LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(10), dp(14), dp(6)) })
+            addView(android.widget.ScrollView(context).apply { setPadding(dp(14), 0, dp(14), 0); addView(rows) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            val add = if (d.to == null) "Add" else "Replace"
+            if (d.got.isEmpty()) addView(pill("Choose all textures at once", true) { chooseTexture(null) }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), 0) })
+            addView(if (d.got.isEmpty()) label("$add without textures", 15f, 600).apply { gravity = Gravity.CENTER; paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG; isFocusable = true; asButton(); setOnClickListener { bringIn() } } else pill("$add avatar", true) { bringIn() }, LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(14), dp(6), dp(14), dp(14)) }) })
+        val now = d.got.toMap()
+        files.execute { try { if (draft === d) { d.plain.wear = Wear(pictures = now.entries.associate { (i, f) -> paints[i].name to f.first.path }); val b = Portrait.of(d.plain); runOnUiThread { face.setImageBitmap(b) } } } catch (e: Throwable) { android.util.Log.w("IMPORT", "no preview, $e") } }
+    }
+    private fun chooseTexture(part: Int?) {
+        if (testTextures) { takeTextures(getExternalFilesDir(null)!!.listFiles()!!.filter { it.extension == "png" && it.name.startsWith("Test_") }.map { Uri.fromFile(it) }, part); return }
+        if (part == null) pickTextures.launch(arrayOf("image/*")) else { wanted = part; pickTexture.launch(arrayOf("image/*")) }
+    }
+    /** Takes over chosen textures: for one part, or for all parts whose names fit. */
+    private fun takeTextures(uris: List<Uri>, part: Int?) {
+        val d = draft ?: run { say("Please choose the avatar file again.", 3000); return }
+        files.execute {
+            val good = LinkedHashMap<String, File>(); val bad = ArrayList<String>(); var big = false
+            for (u in uris) { val name = try { fileName(u).ifEmpty { "Texture" } } catch (e: Exception) { "Texture" }
+                try { val (b, _) = read(u, ""); require(isPicture(b)); val f = File(workshop(), "texture-${System.nanoTime()}.img"); f.writeBytes(b); good[name] = f }
+                catch (e: Throwable) { bad += name; if (e is OutOfMemoryError || e.message?.contains(" MB") == true) big = true } }
+            val found = if (part != null) good.entries.firstOrNull()?.let { mapOf(part to it.key) } ?: emptyMap() else d.head.match(good.keys.toList())
+            runOnUiThread {
+                if (draft !== d) return@runOnUiThread
+                for ((i, n) in found) d.got[i] = good.getValue(n) to n
+                texturePage()
+                if (bad.isNotEmpty()) note(if (bad.size == 1) "One texture can't be used" else "${bad.size} textures can't be used", bad.take(3).joinToString(", ") + (if (bad.size > 3) " and more" else "") + ". " + (if (big) "Each may have up to 60 MB, as" else "The app reads") + " PNG, JPG and WebP. Other kinds, such as PSD or TGA, have to be saved as PNG first.")
+                else if (found.isEmpty()) note("No match found", "The names of these textures don't fit any part. Tap a part to choose its texture yourself.")
+            }
+        }
+    }
+    /** The new head is complete: writes it with its textures and puts it on. */
+    private fun bringIn() {
+        val d = draft ?: return; draft = null; if (page.visibility == View.VISIBLE) closePage()
+        work(true); circle.face = null; cancel.visibility = View.INVISIBLE; step(2, "Adding the avatar")
+        files.execute {
+            fun over(then: () -> Unit) = runOnUiThread { if (isFinishing || isDestroyed) return@runOnUiThread; work(false); then() }
+            try {
+                val f = File(workshop(), "head.glb"); d.head.save(f, d.got.mapValues { it.value.first }); val b = f.readBytes()
+                val lost = d.head.missing; val some = if (lost.isEmpty()) null else "Some face tracking blendshapes are missing. These will not move: ${lost.joinToString(", ")}."
+                if (d.to == null) add(b, d.name) { work(false); open("fit"); say("${d.name} added. Set the size here.", 3500); if (some != null) note("${d.name} was added", some) }
+                else { swapFile(d.to, b); over { if (some != null) note("The file was replaced", some) } }
+            } catch (e: Throwable) { over { lastNote = "import failed, $e"; note("This avatar can't be used", if (e is OutOfMemoryError) "It is too large for this phone. Nothing was changed." else "It could not be saved: ${e.message}. Nothing was changed.") } }
+            workshop().listFiles()?.forEach { it.delete() }
+        }
+    }
+    private fun dropDraft() { if (draft == null) return; draft = null; files.execute { workshop().listFiles()?.forEach { it.delete() } } }
+
     private fun swapFile(id: String, b: ByteArray) {
         if (avatars.toList().none { it.id == id }) return
         val a = Avatar(b); val fresh = File(headFile(id).path + ".new") // the old file goes only after the new one is complete
@@ -1089,11 +1210,11 @@ class MainActivity : ComponentActivity() {
     private fun choices(title: String, vararg list: Pair<String, () -> Unit>?) { val l = list.filterNotNull(); android.app.AlertDialog.Builder(this).setTitle(title).setItems(l.map { it.first }.toTypedArray()) { _, i -> l[i].second() }.show() }
     private fun lookMenu(l: SavedLook) { val id = active; choices(l.name, "Rename" to { askName("Rename look", l.name) { l.name = it; keepCloset(id); fill() } }, "Remove" to { closet(id).looks.remove(l); keepCloset(id); fill() }) }
     private fun skinMenu(s: Skin) { val id = active; choices(s.name,
-        if ((head?.surfaces?.size ?: 0) > 1) "Add a picture for another piece" to { addSkin(s.id) } else null,
+        if ((head?.surfaces?.size ?: 0) > 1) "Add a texture for another piece" to { addSkin(s.id) } else null,
         "Rename" to { askName("Rename skin", s.name) { s.name = it; keepCloset(id); fill() } }, "Remove" to { removeSkin(id, s) }) }
     private fun removeSkin(id: String, s: Skin) {
         val n = closet(id).looks.count { it.worn.skin == s.id }
-        android.app.AlertDialog.Builder(this).setTitle("Remove ${s.name}?").setMessage("This deletes the skin from the app" + (if (n == 0) "" else if (n == 1) ", and the look that uses it" else ", and the $n looks that use it") + ". The picture you loaded it from stays where it is.").setNegativeButton("Cancel", null)
+        android.app.AlertDialog.Builder(this).setTitle("Remove ${s.name}?").setMessage("This deletes the skin from the app" + (if (n == 0) "" else if (n == 1) ", and the look that uses it" else ", and the $n looks that use it") + ". The texture you loaded it from stays where it is.").setNegativeButton("Cancel", null)
             .setPositiveButton("Remove") { _, _ ->
                 val c = closet(id); c.skins.remove(s); c.looks.removeAll { it.worn.skin == s.id }; keepCloset(id)
                 savedWorn(id).let { if (it.skin == s.id) prefs.edit().putString("worn-$id", it.copy(skin = "").json().toString()).apply() }; tried[id]?.let { if (it.skin == s.id) tried[id] = it.copy(skin = "") }
@@ -1103,8 +1224,8 @@ class MainActivity : ComponentActivity() {
     /** Asks the phone for a picture: for a new skin, or for one more piece of the skin with this id. */
     private fun addSkin(to: String) = browse { prefs.edit().putString("skinfor", "$active\t$to").apply(); pickSkin.launch(arrayOf("image/*")) }
     private fun loadSkin(id: String, to: String, uri: Uri) {
-        say("Loading the picture…", 60_000)
-        files.execute { try { val (b, name) = read(uri, ". Please use one below 60 MB"); newSkin(id, to, b, name) } catch (e: Throwable) { runOnUiThread { say("Could not use this picture: ${e.message}", 5000) } } }
+        say("Loading the texture…", 60_000)
+        files.execute { try { val (b, name) = read(uri, ". Please use one below 60 MB"); newSkin(id, to, b, name) } catch (e: Throwable) { runOnUiThread { say("Could not use this texture: ${e.message}", 5000) } } }
     }
     /** Runs on the file thread. A skin can hold one picture for each material, so the user says what this one is for. */
     private fun newSkin(id: String, to: String, b: ByteArray, name: String) {
@@ -1115,7 +1236,7 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             say("", 0); if (isFinishing || isDestroyed || avatars.none { it.id == id }) { file.delete(); return@runOnUiThread }
             if (list.size < 2) { keepSkin(id, to, list[at].first, file, name); return@runOnUiThread }
-            android.app.AlertDialog.Builder(this).setTitle("What is this picture for?").setSingleChoiceItems(list.map { (m, p) -> p.joinToString(", ", transform = ::plain) + " ($m)" }.toTypedArray(), at) { _, i -> at = i }
+            android.app.AlertDialog.Builder(this).setTitle("What is this texture for?").setSingleChoiceItems(list.map { (m, p) -> p.joinToString(", ", transform = ::plain) + " ($m)" }.toTypedArray(), at) { _, i -> at = i }
                 .setNegativeButton("Cancel") { _, _ -> file.delete() }.setOnCancelListener { file.delete() }.setPositiveButton("Use") { _, _ -> keepSkin(id, to, list[at].first, file, name) }.show()
         }
     }
@@ -1123,7 +1244,7 @@ class MainActivity : ComponentActivity() {
         val c = closet(id); val old = c.skins.find { it.id == to }
         if (old != null) { val gone = old.pictures[material]; old.pictures += material to file.name; files.execute { forgetShots(id); if (gone != null) File(file.parentFile, gone).delete(); runOnUiThread { drawAvatars() } } }
         val s = old ?: Skin(file.name.substringAfterLast("-").substringBefore("."), name, mapOf(material to file.name)).also { c.skins += it }
-        keepCloset(id); if (id == active) put(worn().copy(skin = s.id)); say(if (old == null) "$name added." else "Picture added to ${s.name}.", 1800)
+        keepCloset(id); if (id == active) put(worn().copy(skin = s.id)); say(if (old == null) "$name added." else "Texture added to ${s.name}.", 1800)
     }
 
     // Small round pictures of an avatar in a style, drawn once and kept as files.
