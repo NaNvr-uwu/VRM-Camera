@@ -1000,12 +1000,6 @@ class MainActivity : ComponentActivity() {
     }
     /** What a chosen file is called. */
     private fun fileName(uri: Uri) = if (uri.scheme == "file") uri.lastPathSegment ?: "" else contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: ""
-    /** The bytes and a name for a chosen file. Runs on the file thread. */
-    private fun read(uri: Uri, tip: String): Pair<ByteArray, String> {
-        val size = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
-        require(size < 60_000_000) { "that file is ${size / 1_000_000} MB$tip" }
-        return contentResolver.openInputStream(uri)!!.use { it.readBytes() } to avatarName(fileName(uri))
-    }
     private fun avatarName(file: String) = file.substringBeforeLast(".").replace(Regex("[\\t\\n]"), " ").replace(Regex("[-_ ]head$", RegexOption.IGNORE_CASE), "").replace('_', ' ').trim().take(24).ifEmpty { "Avatar" }
 
     // ---------- import: a whole avatar, FBX or VRM, becomes a head ----------
@@ -1090,23 +1084,37 @@ class MainActivity : ComponentActivity() {
         files.execute { try { if (draft === d) { d.plain.wear = Wear(pictures = now.entries.associate { (i, f) -> paints[i].name to f.first.path }); val b = Portrait.of(d.plain); runOnUiThread { face.setImageBitmap(b) } } } catch (e: Throwable) { android.util.Log.w("IMPORT", "no preview, $e") } }
     }
     private fun chooseTexture(part: Int?) {
-        if (testTextures) { takeTextures(getExternalFilesDir(null)!!.listFiles()!!.filter { it.extension == "png" && it.name.startsWith("Test_") }.map { Uri.fromFile(it) }, part); return }
-        if (part == null) pickTextures.launch(arrayOf("image/*")) else { wanted = part; pickTexture.launch(arrayOf("image/*")) }
+        if (testTextures) { takeTextures(getExternalFilesDir(null)!!.listFiles()!!.filter { it.extension in listOf("png", "tga") && it.name.startsWith("Test_") }.map { Uri.fromFile(it) }, part); return }
+        // Android does not count every texture file as a picture, so all files are shown.
+        if (part == null) pickTextures.launch(arrayOf("*/*")) else { wanted = part; pickTexture.launch(arrayOf("*/*")) }
+    }
+    /** Copies a chosen texture into the workshop, as a file that Android can read. Runs on the file thread. */
+    private fun takeTexture(uri: Uri): File {
+        val raw = File(workshop(), "texture.tmp"); val f = File(workshop(), "texture-${System.nanoTime()}.img")
+        try {
+            contentResolver.openInputStream(uri)!!.use { i -> raw.outputStream().use { o -> val b = ByteArray(1 shl 16); var n = 0L
+                while (true) { val k = i.read(b); if (k < 0) break; n += k; require(n < 300_000_000) { "it is larger than 300 MB" }; o.write(b, 0, k) } } }
+            val start = raw.inputStream().use { val b = ByteArray(16); val n = it.read(b); b.copyOf(maxOf(0, n)) }
+            if (isPicture(start)) { require(raw.length() < 60_000_000) { "it is larger than 60 MB" }; check(raw.renameTo(f)) { "no space to save it" }; return f }
+            val data = java.io.RandomAccessFile(raw, "r").use { require(it.length() > 0) { "the file is empty" }; it.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, it.length()) }
+            require(Targa.isOne(data)) { "the app reads PNG, JPG, TGA and WebP" }
+            f.outputStream().buffered(1 shl 16).use { Targa.png(data, it) }; return f
+        } catch (e: Throwable) { f.delete(); throw e } finally { raw.delete() }
     }
     /** Takes over chosen textures: for one part, or for all parts whose names fit. */
     private fun takeTextures(uris: List<Uri>, part: Int?) {
         val d = draft ?: run { say("Please choose the avatar file again.", 3000); return }
         files.execute {
+            if (uris.size > 1 || part == null) runOnUiThread { say("Reading the textures…", 60_000) }
             val good = LinkedHashMap<String, File>(); val bad = ArrayList<String>(); var big = false
             for (u in uris) { val name = try { fileName(u).ifEmpty { "Texture" } } catch (e: Exception) { "Texture" }
-                try { val (b, _) = read(u, ""); require(isPicture(b)); val f = File(workshop(), "texture-${System.nanoTime()}.img"); f.writeBytes(b); good[name] = f }
-                catch (e: Throwable) { bad += name; if (e is OutOfMemoryError || e.message?.contains(" MB") == true) big = true } }
+                try { good[name] = takeTexture(u) } catch (e: Throwable) { bad += name; if (e.message?.contains(" MB") == true) big = true } }
             val found = if (part != null) good.entries.firstOrNull()?.let { mapOf(part to it.key) } ?: emptyMap() else d.head.match(good.keys.toList())
             runOnUiThread {
-                if (draft !== d) return@runOnUiThread
+                say(""); if (draft !== d) return@runOnUiThread
                 for ((i, n) in found) d.got[i] = good.getValue(n) to n
                 texturePage()
-                if (bad.isNotEmpty()) note(if (bad.size == 1) "One texture can't be used" else "${bad.size} textures can't be used", bad.take(3).joinToString(", ") + (if (bad.size > 3) " and more" else "") + ". " + (if (big) "Each may have up to 60 MB, as" else "The app reads") + " PNG, JPG and WebP. Other kinds, such as PSD or TGA, have to be saved as PNG first.")
+                if (bad.isNotEmpty()) note(if (bad.size == 1) "One texture can't be used" else "${bad.size} textures can't be used", bad.take(3).joinToString(", ") + (if (bad.size > 3) " and more" else "") + ". " + (if (big) "Each may have up to 60 MB, or 300 MB as TGA." else "The app reads PNG, JPG, TGA and WebP. Other kinds, such as PSD, have to be saved as PNG first."))
                 else if (found.isEmpty()) note("No match found", "The names of these textures don't fit any part. Tap a part to choose its texture yourself.")
             }
         }
@@ -1222,15 +1230,15 @@ class MainActivity : ComponentActivity() {
             }.show()
     }
     /** Asks the phone for a picture: for a new skin, or for one more piece of the skin with this id. */
-    private fun addSkin(to: String) = browse { prefs.edit().putString("skinfor", "$active\t$to").apply(); pickSkin.launch(arrayOf("image/*")) }
+    private fun addSkin(to: String) = browse { prefs.edit().putString("skinfor", "$active\t$to").apply(); pickSkin.launch(arrayOf("*/*")) }
     private fun loadSkin(id: String, to: String, uri: Uri) {
         say("Loading the texture…", 60_000)
-        files.execute { try { val (b, name) = read(uri, ". Please use one below 60 MB"); newSkin(id, to, b, name) } catch (e: Throwable) { runOnUiThread { say("Could not use this texture: ${e.message}", 5000) } } }
+        files.execute { try { val f = takeTexture(uri); val b = try { f.readBytes() } finally { f.delete() }; newSkin(id, to, b, avatarName(fileName(uri))) } catch (e: Throwable) { runOnUiThread { say("Could not use this texture: ${e.message}", 5000) } } }
     }
     /** Runs on the file thread. A skin can hold one picture for each material, so the user says what this one is for. */
     private fun newSkin(id: String, to: String, b: ByteArray, name: String) {
         val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
-        require(o.outWidth > 0 && o.outHeight > 0) { "the app reads PNG, JPG and WebP" }
+        require(o.outWidth > 0 && o.outHeight > 0) { "the app reads PNG, JPG, TGA and WebP" }
         val a = Avatar(headFile(id).readBytes()); val list = a.surfaces; var at = a.surfaceFor(name)
         val file = File(File(filesDir, "avatars"), "$id-skin-${java.lang.Long.toString(System.currentTimeMillis(), 36)}.img"); file.writeBytes(b)
         runOnUiThread {

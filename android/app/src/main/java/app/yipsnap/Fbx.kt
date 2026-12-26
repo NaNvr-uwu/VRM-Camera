@@ -123,7 +123,7 @@ internal class Fbx(file: ByteBuffer) : Body() {
             val v = t?.hanging("Video")?.firstOrNull()
             val hint = listOf(t?.get("RelativeFilename"), t?.get("FileName"), v?.get("RelativeFilename"), v?.get("Filename")).firstNotNullOfOrNull { n -> n?.text(0)?.ifBlank { null } }?.substringAfterLast('/')?.substringAfterLast('\\') ?: ""
             numbers[m.id()] = surfaces.size
-            surfaces += Surface(m.title().ifBlank { "no name" }, v?.get("Content")?.raw(0)?.takeIf(::isPicture), hint, m.triple("DiffuseColor", .8f))
+            surfaces += Surface(m.title().ifBlank { "no name" }, v?.get("Content")?.raw(0)?.takeIf(::isTexture), hint, m.triple("DiffuseColor", .8f))
         }
         surfaces += Surface("no name", null, "", floatArrayOf(.8f, .8f, .8f))
     }

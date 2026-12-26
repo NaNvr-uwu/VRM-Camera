@@ -1246,7 +1246,9 @@ def test22():
         say(f'The preview is {middle / w * 100:.0f} % of the screen wide, and {low / w * 100:.0f} % at its lower end'); need(low < middle * .7, 'the body is still there', 'the head ends in a round chin, without a body')
     def avatars(home):
         tap('Avatar: *', home); nodes = wait_for('Avatars', 'Add', 'Close'); return nodes, len([n for n in nodes if n['content-desc'].startswith('Test avatar')])
-    for name in ('Test_Head.png', 'Test_Suit.png', 'Test_Frame.png'):
+    from PIL import Image
+    Image.open('/tmp/avatars/Test_Frame.png').convert('RGB').save('/tmp/avatars/Test_Frame.tga', compression='tga_rle')  # one texture as Targa, which Android itself cannot read
+    for name in ('Test_Head.png', 'Test_Suit.png', 'Test_Frame.tga'):
         adb('push', f'/tmp/avatars/{name}', f'{FILES}/{name}')
     doing('opening the panel for adding an avatar')
     start(demo=True, wait=0); nodes, _ = avatars(ready())
@@ -1255,7 +1257,7 @@ def test22():
     doing('adding an FBX file')
     bring('avatar.fbx'); nodes = wait_for('Textures for Test avatar', 'Head Mat, no texture yet', 'Frame, no texture yet', 'Choose all textures at once', 'Add without textures', seconds=90); time.sleep(4); picture('22b-textures')
     need(not look('Suit*', nodes), 'the suit is offered although it is not part of the head', 'only what belongs to the head is asked about')
-    tap('Choose all textures at once', nodes, pause=4); nodes = wait_for('Head Mat, Test_Head.png', 'Frame, Test_Frame.png', 'Add avatar'); time.sleep(3); no_body(picture('22c-textures-found')); say('  ✓ the textures found their parts by their names')
+    tap('Choose all textures at once', nodes, pause=4); nodes = wait_for('Head Mat, Test_Head.png', 'Frame, Test_Frame.tga', 'Add avatar'); time.sleep(3); no_body(picture('22c-textures-found')); say('  ✓ the textures found their parts by their names')
     tap('Add avatar', nodes, pause=4); nodes = wait_for('Test avatar was added', 'OK', seconds=60); picture('22d-added')
     need(look('Some face tracking blendshapes are missing. These will not move: *', nodes), 'the app does not say what will not move', 'the app says what will not move')
     tap('OK', nodes, pause=3); nodes = wait_for('Size, exact number', 'Close'); need(True, '', 'Fit is open for setting the size'); tap('Close', nodes); time.sleep(3); check(picture('22e-from-fbx'))

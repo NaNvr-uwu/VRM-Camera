@@ -46,6 +46,7 @@ internal fun kind(b: ByteArray): String? = when {
     else -> null
 }
 internal fun isPicture(b: ByteArray) = kind(b) != null
+internal fun isTexture(b: ByteArray) = isPicture(b) || Targa.isOne(ByteBuffer.wrap(b))
 
 /** Which bones hold each point, the strongest four of them. */
 internal class Hold(private val n: Int) {
@@ -121,7 +122,7 @@ internal class Gltf(private val b: ByteBuffer) : Body() {
         for (m0 in g.list("materials")) { val m = m0.obj(); val p = m["pbrMetallicRoughness"]?.obj()
             val image = p?.get("baseColorTexture")?.obj()?.let { t -> imgs.getOrNull(texs[t.int("index")].obj().int("source")) }?.obj()
             val bytes = image?.get("bufferView")?.let { v -> val w = views[(v as Double).toInt()].obj(); val o = bin + w.int("byteOffset"); ByteArray(w.int("byteLength")) { b.get(o + it) } }
-            surfaces += Surface((m["name"] ?: "no name").toString(), bytes?.takeIf(::isPicture), (image?.get("name") ?: "").toString(), p?.get("baseColorFactor").floats()?.takeIf { it.size >= 3 } ?: floatArrayOf(1f, 1f, 1f), m["doubleSided"] == true, m["alphaMode"] == "MASK" || m["alphaMode"] == "BLEND") }
+            surfaces += Surface((m["name"] ?: "no name").toString(), bytes?.takeIf(::isTexture), (image?.get("name") ?: "").toString(), p?.get("baseColorFactor").floats()?.takeIf { it.size >= 3 } ?: floatArrayOf(1f, 1f, 1f), m["doubleSided"] == true, m["alphaMode"] == "MASK" || m["alphaMode"] == "BLEND") }
         surfaces += Surface("no name", null, "", floatArrayOf(.8f, .8f, .8f))
     }
     private fun numbers(i: Int) = gltfNumbers(b, bin, views, accs[i])
@@ -323,7 +324,7 @@ class Import private constructor(file: ByteBuffer, done: (Int, Float) -> Unit) {
         pieces = cut; used = cut.map { it.surface }.distinct()
         val names = HashSet<String>()
         paints = used.map { s -> val x = body.surfaces[s]; var n = clean(x.name); var i = 2; while (!names.add(n)) n = clean(x.name) + " " + i++ // skins go by these names, so each has its own
-            Painted(n, cut.filter { it.surface == s }.map { clean(it.name) }.distinct(), x.file, x.texture, x.colour, x.both, x.holes || Regex("lash|cutout|transp|alpha|blush|tear", RegexOption.IGNORE_CASE).containsMatchIn(n)) }
+            Painted(n, cut.filter { it.surface == s }.map { clean(it.name) }.distinct(), x.file, x.texture?.let(Targa::plain), x.colour, x.both, x.holes || Regex("lash|cutout|transp|alpha|blush|tear", RegexOption.IGNORE_CASE).containsMatchIn(n)) }
         done(2, 1f)
     }
     private lateinit var left: List<Int>; private lateinit var right: List<Int> // the eye bones, and what hangs on them
